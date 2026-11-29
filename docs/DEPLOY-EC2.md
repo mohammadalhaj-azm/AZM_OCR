@@ -221,6 +221,10 @@ Steps:
    It prints, per page: the language, the engine, the agreement of the two readings and the routing signals; then
    the review items per category, the timings (`nuqta` = model time summed over pages, `nuqtaPages`) and the
    answers. `--full` prints the whole result (document text).
+   Born-digital Arabic PDFs (e.g. Nafith promissory notes) have a text layer, and those layers are usually broken
+   (words reversed or split). With the default `PRINTED_TEXT_LAYER=ocr_arabic`, such pages are rendered and read by
+   Nuqta. `route.engines` is then `["nuqta", "paddleocr", "text_layer"]` and `timingsMs.nuqtaPages` > 0. If a page
+   still shows `"method": "text_layer"` with broken Arabic, the server runs an older build.
 4. Read every review item of the first documents next to the scan. `value_mismatch` (a number, date or ID only one
    reader saw) matters most. Many `line_disagreement` items on clean pages, where Nuqta is right, mean
    `PRINTED_LINE_AGREE_MIN` is too strict for your documents. Note what you find before changing it.

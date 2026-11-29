@@ -176,6 +176,12 @@ class Settings(BaseSettings):
     # CALIBRATED: a page is Arabic with at least this many Arabic letters and at least this share of all letters.
     printed_ar_min_letters: int = 20
     printed_ar_min_share: float = 0.30
+    # PDF text layers. Arabic text layers are often broken (words stored in visual order, words split at ligatures;
+    # their digits are usually exact). ocr_arabic: a page whose text layer is Arabic (or every page with lang=ar) is
+    # rendered and read like a scan, and its text layer is kept as a third reading whose values are checked against
+    # Nuqta's; English text layers are used as they are. ocr_all: every PDF page is rendered. keep: text layers are
+    # always used (as in /v1/extract-and-answer).
+    printed_text_layer: Literal["ocr_arabic", "ocr_all", "keep"] = "ocr_arabic"
     # Cross-check of the two readings of an Arabic page (Nuqta vs PaddleOCR). STARTING VALUE, NOT CALIBRATED.
     printed_crosscheck: bool = True
     printed_line_agree_min: float = 0.90  # a PaddleOCR line less similar than this to Nuqta's best match is flagged

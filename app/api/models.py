@@ -219,6 +219,8 @@ class PrintedUsed(_Out):
     crossCheck: bool
     lineAgreeMin: float
     fallback: Literal["paddle", "fail"]
+    textLayer: Literal["ocr_arabic", "ocr_all", "keep"] = Field(
+        description="PRINTED_TEXT_LAYER: which PDF text layers were read from the rendered page instead")
 
 
 class Processing(_Out):
@@ -316,7 +318,9 @@ class Answer(_Out):
     answer: str | None = Field(description="From the document only, in the question's language")
     citations: list[Citation]
     needsReview: bool = Field(description="A citation could not be verified, overlaps a review item or an uncertain "
-                                          "page, the answer has no citation, or only part of the document was read")
+                                          "page, or cites a page read by a fallback engine (pages[].warnings); the "
+                                          "answer has no citation; or only part of the document was read (or, for "
+                                          "not_found, a page was read by a fallback engine)")
 
 
 class Correction(_Out):

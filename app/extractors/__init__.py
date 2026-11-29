@@ -22,9 +22,12 @@ __all__ = ["FileRejected", "extract"]
 Inspect = Callable[[np.ndarray, OcrOutput], Any]
 
 
-def extract(data: bytes, settings: Settings, engine: OcrEngine, inspect: Inspect | None = None) -> ExtractionResult:
+def extract(data: bytes, settings: Settings, engine: OcrEngine, inspect: Inspect | None = None,
+            keep_text_layer: Callable[[str], bool] | None = None) -> ExtractionResult:
     """inspect: called with every OCR'd image and its OCR output (on the OCR thread); what it returns is kept on the
-    page (`PageResult.inspection`). Used by extract-and-answer routing; None changes nothing."""
+    page (`PageResult.inspection`). Used by extract-and-answer routing; None changes nothing.
+    keep_text_layer: PDFs only; False for a page's text layer = render and OCR that page anyway (the text layer stays
+    on the page as `PageResult.text_layer`). None = text layers are always used."""
     mime = validate_upload(data, settings.max_upload_bytes)
     t_start = time.perf_counter()
     ocr_ms = 0.0
@@ -55,7 +58,8 @@ def extract(data: bytes, settings: Settings, engine: OcrEngine, inspect: Inspect
         return page
 
     if mime == PDF:
-        pages = extract_pdf(data, settings, ocr_page, parallel=getattr(engine, "size", 1), on_render=remember)
+        pages = extract_pdf(data, settings, ocr_page, parallel=getattr(engine, "size", 1), on_render=remember,
+                            keep_text_layer=keep_text_layer)
     elif mime == DOCX:
         pages = extract_docx(data, settings, ocr_page)
     elif mime in IMAGE_TYPES:

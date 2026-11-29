@@ -1208,7 +1208,7 @@
           "needsReview": {
             "type": "boolean",
             "title": "Needsreview",
-            "description": "A citation could not be verified, overlaps a review item or an uncertain page, the answer has no citation, or only part of the document was read"
+            "description": "A citation could not be verified, overlaps a review item or an uncertain page, or cites a page read by a fallback engine (pages[].warnings); the answer has no citation; or only part of the document was read (or, for not_found, a page was read by a fallback engine)"
           }
         },
         "type": "object",
@@ -2838,6 +2838,16 @@
               "fail"
             ],
             "title": "Fallback"
+          },
+          "textLayer": {
+            "type": "string",
+            "enum": [
+              "ocr_arabic",
+              "ocr_all",
+              "keep"
+            ],
+            "title": "Textlayer",
+            "description": "PRINTED_TEXT_LAYER: which PDF text layers were read from the rendered page instead"
           }
         },
         "type": "object",
@@ -2850,7 +2860,8 @@
           "minShare",
           "crossCheck",
           "lineAgreeMin",
-          "fallback"
+          "fallback",
+          "textLayer"
         ],
         "title": "PrintedUsed",
         "description": "Printed extract-and-answer: the Arabic model and the routing / cross-check settings (starting values, not\ncalibrated)."

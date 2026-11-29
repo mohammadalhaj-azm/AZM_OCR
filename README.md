@@ -955,7 +955,11 @@ share per label (set the thresholds between the labels' ranges). It contains no 
 model plays no part.
 
 1. **Language, per page** (`app/printed/routing.py`).
-   - Text layers are taken as they are.
+   - English PDF text layers are taken as they are. **Arabic text layers are not**: PDFs often store Arabic in visual
+     order or split at ligatures (`"2074579950 الهوية رقم"`, `"سم الإ"` for `"الإسم"`). Such a page is rendered and
+     read like a scan, and its text layer stays as a third reading (`readings`). Its numbers, dates and IDs, which
+     are usually exact, are checked against the page text (`value_mismatch`). `lang=ar` renders every PDF page.
+     Set with `PRINTED_TEXT_LAYER` (`ocr_arabic`, `ocr_all` or `keep`).
    - Every scanned page or image is read by PaddleOCR first. Both its recognizers read every box, so its reading shows
      the script even where the Arabic is badly read.
    - A page with at least `PRINTED_AR_MIN_LETTERS` Arabic letters, making up at least `PRINTED_AR_MIN_SHARE` of all

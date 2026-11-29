@@ -139,3 +139,51 @@ def test_pages_keep_their_order_when_read_concurrently():
     assert [p["page"] for p in out["pages"]] == [1, 2, 3]
     assert all(p["engine"] == "nuqta" for p in out["pages"])
     assert out["timingsMs"]["nuqtaPages"] == 3
+
+
+# --- PDF text layers -------------------------------------------------------------------------------------------------
+# letter_invoice_arabic.pdf: page 1 English text layer, page 2 scanned (image only), page 3 Arabic text layer stored in
+# visual order (like many real PDFs, e.g. the promissory note that showed the problem on the server).
+
+def test_arabic_text_layer_is_read_from_the_rendered_page(fixtures):
+    engine = FakeEngine(ocr(PRINTED), ocr(ARABIC))  # page 2, then page 3 (rendered although it has a text layer)
+    nuqta = StubNuqta()
+    out = run(engine, nuqta, data=fixtures["letter_invoice_arabic.pdf"])
+    p1, p2, p3 = out["pages"]
+    assert p1["method"] == "text_layer" and p1["engine"] == "text_layer"  # English text layers are reliable
+    assert p2["engine"] == "paddleocr" and engine.calls == 2
+    assert p3["method"] == "ocr" and p3["engine"] == "nuqta" and nuqta.calls == 1
+    assert [r["engine"] for r in p3["readings"]] == ["nuqta", "paddleocr", "text_layer"]
+    assert p3["route"]["engines"] == ["nuqta", "paddleocr", "text_layer"]
+    assert any("text layer was not used" in r for r in p3["route"]["reasons"])
+    # the text layer's values (here: other than the stub's) are checked against Nuqta's reading
+    layer_items = [it for it in out["review"] if it["page"] == 3 and "text layer" in it["reason"]]
+    assert layer_items and {it["category"] for it in layer_items} == {"value_mismatch"}
+    assert out["processing"]["printed"]["textLayer"] == "ocr_arabic"
+
+
+def test_lang_ar_renders_every_pdf_page(fixtures):
+    engine = FakeEngine(ocr(ARABIC))
+    out = run(engine, StubNuqta(), data=fixtures["letter_invoice_arabic.pdf"], lang="ar")
+    assert engine.calls == 3 and [p["engine"] for p in out["pages"]] == ["nuqta"] * 3
+    assert out["pages"][0]["readings"][-1]["engine"] == "text_layer"
+
+
+@pytest.mark.parametrize("lang,mode", [("en", "ocr_arabic"), ("auto", "keep")])
+def test_text_layers_kept_when_asked(fixtures, lang, mode):
+    engine = FakeEngine(ocr(PRINTED))
+    out = run(engine, StubNuqta(), data=fixtures["letter_invoice_arabic.pdf"], lang=lang,
+              settings=S.model_copy(update={"printed_text_layer": mode}))
+    assert engine.calls == 1 and out["pages"][2]["method"] == "text_layer"
+
+
+def test_answers_from_a_fallback_page_need_review():
+    """Server finding: Nuqta unreachable, PaddleOCR misread a name, and the answer said needsReview=false."""
+    server = FakeLlmServer(document_qa=answers("شركة للتصالات", "المبلغ 1250 ريال سعودي"))
+    out = run(FakeEngine(ocr(ARABIC)), StubNuqta(error=DOWN), server, questions=["اسم الدائن"])
+    assert out["pages"][0]["warnings"] == ["printed_ar_unavailable"]
+    assert out["answers"][0]["citations"][0]["verified"] is True and out["answers"][0]["needsReview"] is True
+    not_found = FakeLlmServer(document_qa=lambda u: {"answers": [{"index": 1, "found": False, "answer": "",
+                                                                  "citations": []}]})
+    out = run(FakeEngine(ocr(ARABIC)), StubNuqta(error=DOWN), not_found, questions=["اسم الدائن"])
+    assert out["answers"][0]["status"] == "not_found" and out["answers"][0]["needsReview"] is True

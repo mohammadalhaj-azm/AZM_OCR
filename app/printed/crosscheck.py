@@ -105,6 +105,27 @@ def value_items(page: int, nuqta: str, lines: list[OcrLine]) -> list[dict]:
     return out
 
 
+def text_layer_value_items(page: int, text: str, reader: str, layer: str) -> list[dict]:
+    """Protected values that the page text (read by `reader`) and the PDF's own text layer don't share. Separators and
+    digit shapes are ignored, as in `value_items`."""
+    stream_t, stream_l = _compact(text), _compact(layer)
+    out, seen = [], set()
+    for m in guards.PROTECTED.finditer(layer):
+        c = _compact(m.group(0))
+        if c and c not in stream_t and c not in seen:
+            seen.add(c)
+            out.append(_item(page, f"The PDF's own text layer has the value {m.group(0)}, but {reader}'s reading "
+                                   "does not contain it: check it on the scan", "value_mismatch", quote=m.group(0),
+                             located=False, suggestion=m.group(0)))
+    for m in guards.PROTECTED.finditer(text):
+        c = _compact(m.group(0))
+        if c and c not in stream_l and c not in seen:
+            seen.add(c)
+            out.append(_item(page, f"{reader} read this value, but the PDF's own text layer has no such value: check "
+                                   "it on the scan", "value_mismatch", quote=m.group(0), located=True))
+    return out
+
+
 def crosscheck(page: int, nuqta: str, lines: list[OcrLine], s: Settings) -> tuple[list[dict], dict]:
     """(review items, agreement) for one Arabic page. `lines`: PaddleOCR's lines of the page (reading order)."""
     n_words = _words(nuqta)

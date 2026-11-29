@@ -28,10 +28,17 @@ class PageResult(CamelModel):
     # Set by an `inspect` hook of `extract` (extract-and-answer routing): what the hook returned for this page's
     # image and OCR output. Never serialized.
     _inspection: Any = PrivateAttr(default=None)
+    # OCR pages of a PDF whose text layer was not used (`extract(keep_text_layer=...)` said no): that text layer, as
+    # stored in the file. Never serialized.
+    _text_layer: str | None = PrivateAttr(default=None)
 
     @property
     def inspection(self):
         return self._inspection
+
+    @property
+    def text_layer(self) -> str | None:
+        return self._text_layer
 
 
 class ExtractionResult(CamelModel):

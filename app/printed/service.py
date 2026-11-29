@@ -26,9 +26,9 @@ from app.config import ConfigError, Settings
 from app.extractors import extract
 from app.handwriting.guards import is_blank, repetition_loop
 from app.handwriting.service import tidy
-from app.normalize import detect_languages
+from app.normalize import clean_text, detect_languages
 from app.printed.backends import PrintedBackend, PrintedUnavailable, make_backend, prepare
-from app.printed.crosscheck import crosscheck
+from app.printed.crosscheck import crosscheck, text_layer_value_items
 from app.printed.routing import NUQTA, LangOverride, decide_language, language_signals
 from app.schemas import ExtractionResult
 
@@ -143,6 +143,19 @@ def make_inspector(s: Settings, opts: PrintedOptions, pool: ThreadPoolExecutor |
     return inspect
 
 
+def text_layer_rule(s: Settings, opts: PrintedOptions):
+    """Which PDF text layers are used as they are (None = all). Arabic ones are read from the rendered page instead:
+    their word order and ligatures are often broken, which no check of the text alone reliably detects."""
+    if s.printed_text_layer == "keep" or (opts.lang == "en" and s.printed_text_layer == "ocr_arabic"):
+        return None
+    if s.printed_text_layer == "ocr_all" or opts.lang == "ar":
+        return lambda text: False
+
+    def keep(text: str) -> bool:
+        return decide_language(language_signals(text), s)[0] != "ar"
+    return keep
+
+
 def extract_printed(data: bytes, svc, settings: Settings, options: PrintedOptions | dict | None) -> tuple[
         ExtractionResult, Routed]:
     """Raises FileRejected for unusable uploads, PrintedUnavailable when PRINTED_AR_FALLBACK=fail and an Arabic page
@@ -153,7 +166,8 @@ def extract_printed(data: bytes, svc, settings: Settings, options: PrintedOption
     usable = printed is not None and printed.enabled
     pool = ThreadPoolExecutor(max_workers=printed.concurrency, thread_name_prefix="nuqta") if usable else None
     try:
-        ex = extract(data, s, svc.engine, inspect=make_inspector(s, opts, pool, printed if usable else None))
+        ex = extract(data, s, svc.engine, inspect=make_inspector(s, opts, pool, printed if usable else None),
+                     keep_text_layer=text_layer_rule(s, opts))
         t0 = time.perf_counter()
         routed = Routed(opts, [], {})
         nuqta_pages, nuqta_ms = 0, 0
@@ -181,7 +195,7 @@ def extract_printed(data: bytes, svc, settings: Settings, options: PrintedOption
         "used": nuqta_pages > 0, "promptMode": s.printed_ar_prompt_mode, "maxPixels": s.printed_ar_max_pixels,
         "minLetters": s.printed_ar_min_letters, "minShare": s.printed_ar_min_share,
         "crossCheck": opts.cross_check and s.printed_crosscheck, "lineAgreeMin": s.printed_line_agree_min,
-        "fallback": s.printed_ar_fallback,
+        "fallback": s.printed_ar_fallback, "textLayer": s.printed_text_layer,
     }
     return ex, routed
 
@@ -195,6 +209,28 @@ def _route(insp: dict, engines: list[str], uncertain: bool, reasons: list[str]) 
 
 def _page(p, s: Settings, opts: PrintedOptions, usable: bool) -> tuple[dict, int | None]:
     """(page record, Nuqta's ms when it read the page)."""
+    page, ms = _read_page(p, s, opts, usable)
+    if p.text_layer is not None:
+        _add_text_layer(page, p.text_layer, s, opts)
+    return page, ms
+
+
+def _add_text_layer(page: dict, layer: str, s: Settings, opts: PrintedOptions) -> None:
+    """A PDF page that was rendered although it has a text layer: keep that layer as a third reading, and check the
+    page text's numbers, dates and IDs against it (text layers usually have exact digits, even when their Arabic word
+    order is broken)."""
+    layer = clean_text(layer, fix_reversed=True)
+    page["readings"].append({"engine": TEXT_LAYER, "text": layer, "confidence": None, "warnings": []})
+    page["route"]["engines"].append(TEXT_LAYER)
+    page["route"]["reasons"].append("the PDF's text layer was not used as the text (Arabic text layers often store "
+                                    "words out of order or split): the page was rendered and read, and the text "
+                                    "layer is kept as a reading to check values against")
+    if opts.cross_check and s.printed_crosscheck:
+        reader = "Nuqta" if page["engine"] == NUQTA else "PaddleOCR"
+        page["review"] = text_layer_value_items(page["page"], page["text"], reader, layer) + page["review"]
+
+
+def _read_page(p, s: Settings, opts: PrintedOptions, usable: bool) -> tuple[dict, int | None]:
     n = p.page
     insp = p.inspection or {"signals": None, "language": "en", "reason": "no OCR signals", "future": None,
                             "inked": False}

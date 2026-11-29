@@ -46,7 +46,10 @@ def render_pdf_pages(data: bytes, dpi: int, max_pages: int) -> list[np.ndarray]:
 
 
 def extract_pdf(data: bytes, s: Settings, ocr_page: Callable[[np.ndarray], PageResult], parallel: int = 1,
-                on_render: Callable[[np.ndarray], None] | None = None) -> list[PageResult]:
+                on_render: Callable[[np.ndarray], None] | None = None,
+                keep_text_layer: Callable[[str], bool] | None = None) -> list[PageResult]:
+    """keep_text_layer: called with a page's text layer (when it has enough text); False = render and OCR the page
+    anyway, keeping the text layer on the result (`PageResult.text_layer`). None = always use it."""
     try:
         pdf = pdfium.PdfDocument(data)
     except pdfium.PdfiumError as e:
@@ -55,6 +58,7 @@ def extract_pdf(data: bytes, s: Settings, ocr_page: Callable[[np.ndarray], PageR
         if len(pdf) > s.max_pages:
             raise FileRejected("too_many_pages", f"more than {s.max_pages} pages")
         slots: list[PageResult | Future] = []
+        layers: dict[int, str] = {}  # page index -> the text layer that was not used
         in_flight: deque[Future] = deque()
         with ThreadPoolExecutor(parallel, thread_name_prefix="ocr-page") if parallel > 1 else nullcontext() as pool:
             for i in range(len(pdf)):
@@ -64,8 +68,10 @@ def extract_pdf(data: bytes, s: Settings, ocr_page: Callable[[np.ndarray], PageR
                     text = textpage.get_text_bounded().replace("\r\n", "\n").replace("\r", "\n").strip()
                     textpage.close()
                     if len(_NON_SPACE.findall(text)) >= s.min_text_chars_per_page:
-                        slots.append(PageResult(page=i + 1, method="text_layer", text=text))
-                        continue
+                        if keep_text_layer is None or keep_text_layer(text):
+                            slots.append(PageResult(page=i + 1, method="text_layer", text=text))
+                            continue
+                        layers[i] = text
                     while len(in_flight) >= parallel:  # backpressure: don't render far ahead of OCR
                         in_flight.popleft().result()
                     bitmap = page.render(scale=s.ocr_dpi / 72)
@@ -82,6 +88,9 @@ def extract_pdf(data: bytes, s: Settings, ocr_page: Callable[[np.ndarray], PageR
                     in_flight.append(fut)
                     slots.append(fut)
             done = [x.result() if isinstance(x, Future) else x for x in slots]
-        return [p.model_copy(update={"page": i + 1}) for i, p in enumerate(done)]
+        out = [p.model_copy(update={"page": i + 1}) for i, p in enumerate(done)]
+        for i, text in layers.items():
+            out[i]._text_layer = text
+        return out
     finally:
         pdf.close()

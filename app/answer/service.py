@@ -436,6 +436,8 @@ def _answer(pages: list[dict], questions: list[str], alm: AnswerLlm, review: lis
         review.append(_item(None, "the text model failed: the questions were not answered", "unavailable", "llm"))
         return unavailable(), False
     uncertain_pages = {p["page"] for p in pages if p["route"]["uncertain"]}
+    # pages read by a fallback engine (the intended model was unavailable): their text is less reliable
+    degraded_pages = {p["page"] for p in pages if p.get("warnings")}
     out = []
     for q, a in zip(questions, got):
         citations = []
@@ -445,12 +447,12 @@ def _answer(pages: list[dict], questions: list[str], alm: AnswerLlm, review: lis
             citations.append({"page": page, "quote": c["quote"], "verified": verified})
         if not a["found"]:
             out.append({"question": q, "status": "not_found", "answer": a["answer"] or NOT_FOUND[_lang(q)],
-                        "citations": [], "needsReview": truncated})
+                        "citations": [], "needsReview": truncated or bool(degraded_pages)})
             continue
         flagged = any(it["page"] == c["page"] and it["quote"] and guards.overlaps(it["quote"], c["quote"])
                       for c in citations for it in review)
         needs = (not citations or not all(c["verified"] for c in citations) or flagged
-                 or any(c["page"] in uncertain_pages for c in citations))
+                 or any(c["page"] in uncertain_pages | degraded_pages for c in citations))
         out.append({"question": q, "status": "answered", "answer": a["answer"], "citations": citations,
                     "needsReview": needs})
     return out, True
