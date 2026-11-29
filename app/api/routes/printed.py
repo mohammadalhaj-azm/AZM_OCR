@@ -12,6 +12,7 @@ from app.api.clients import Client, ClientRegistry
 from app.api.deps import app_clients, app_settings, app_store, require_scope, use_profile
 from app.api.errors import ERROR_RESPONSES, ApiError
 from app.api.models import JobCreated
+from app.api.routes.answer import QUESTIONS_HELP, parse_questions
 from app.api.routes.documents import MAX_EXTERNAL_ID, MAX_METADATA_BYTES, queue_job
 from app.api.store import JobStore
 from app.config import Settings
@@ -38,8 +39,7 @@ status_router = APIRouter()
                          "`ANSWER_MAX_PAGES` pages.")
 async def printed_extract_and_answer(
         request: Request, response: Response, file: UploadFile = File(...),
-        questions: list[str] | None = Form(None, description="A question about the document; repeat the field for "
-                                                             "several (at most ANSWER_MAX_QUESTIONS)"),
+        questions: list[str] | None = Form(None, description=QUESTIONS_HELP),
         lang: str | None = Form(None, description="auto (default): decide per page; ar / en: read every scanned "
                                                   "page as Arabic (Nuqta) / English (PaddleOCR)"),
         correct: bool = Form(False, description="true: the text LLM also corrects and formats the text (protected "
@@ -65,7 +65,7 @@ async def printed_extract_and_answer(
     prof = use_profile(clients, client, profile)
     if not prof.return_text:
         raise ApiError(403, "forbidden", f"profile {prof.name} returns no text: use POST /v1/documents")
-    qs = [q.strip() for q in questions or [] if q and q.strip()]
+    qs = parse_questions(questions)
     if len(qs) > settings.answer_max_questions:
         raise ApiError(422, "invalid_request", f"at most {settings.answer_max_questions} questions")
     if any(len(q) > settings.answer_max_question_chars for q in qs):

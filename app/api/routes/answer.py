@@ -5,6 +5,9 @@ encrypted storage, GET /v1/jobs/{id}); the questions travel inside the job's opt
 the postgres store. The pipeline side is app/answer.
 """
 
+import json
+import re
+
 from fastapi import APIRouter, Depends, File, Form, Header, Request, Response, UploadFile
 
 from app.answer import TASK, AnswerOptions
@@ -18,6 +21,32 @@ from app.config import Settings
 
 router = APIRouter()
 MODES = ("auto", "printed", "handwritten")
+_LIST_COMMA = re.compile(r"(?<!\d),|,(?!\d)")  # an ASCII comma that is not inside a number such as 1,300
+QUESTIONS_HELP = ("A question about the document; repeat the field for several (at most ANSWER_MAX_QUESTIONS). A "
+                  "single value may also hold several: a JSON list ([\"q1\", \"q2\"]) or comma-separated (what the "
+                  "/docs page sends); commas inside numbers (1,300) and Arabic commas (،) don't split")
+
+
+def parse_questions(values: list[str] | None) -> list[str]:
+    """The questions of a request. Repeated form fields are taken as they are. A single field may hold a JSON list,
+    or several questions separated by ASCII commas: Swagger UI (/docs) sends a list in a multipart form that way,
+    and without this all questions became one and only the first was answered (seen on the server, 2026-11-29)."""
+    raw = [v for v in values or [] if v is not None]
+    if len(raw) == 1:
+        one = raw[0].strip()
+        if one.startswith("["):
+            try:
+                parsed = json.loads(one)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, list) and all(isinstance(q, str) for q in parsed):
+                raw = parsed
+            else:
+                raise ApiError(422, "invalid_request", "questions: a value starting with [ must be a JSON list of "
+                                                       "strings")
+        else:
+            raw = _LIST_COMMA.split(one)
+    return [q.strip() for q in raw if q and q.strip()]
 
 
 @router.post("/v1/extract-and-answer", status_code=202, response_model=JobCreated, responses=ERROR_RESPONSES,
@@ -35,8 +64,7 @@ MODES = ("auto", "printed", "handwritten")
                          "experimental handwriting model, so it may change while it is evaluated.")
 async def extract_and_answer(
         request: Request, response: Response, file: UploadFile = File(...),
-        questions: list[str] | None = Form(None, description="A question about the document; repeat the field for "
-                                                             "several (at most ANSWER_MAX_QUESTIONS)"),
+        questions: list[str] | None = Form(None, description=QUESTIONS_HELP),
         mode: str | None = Form(None, description="auto (default): route each page; printed / handwritten: read "
                                                   "every page with that engine (handwritten also renders PDF pages "
                                                   "that have a text layer)"),
@@ -59,7 +87,7 @@ async def extract_and_answer(
     prof = use_profile(clients, client, profile)
     if not prof.return_text:
         raise ApiError(403, "forbidden", f"profile {prof.name} returns no text: use POST /v1/documents")
-    qs = [q.strip() for q in questions or [] if q and q.strip()]
+    qs = parse_questions(questions)
     if len(qs) > settings.answer_max_questions:
         raise ApiError(422, "invalid_request", f"at most {settings.answer_max_questions} questions")
     if any(len(q) > settings.answer_max_question_chars for q in qs):

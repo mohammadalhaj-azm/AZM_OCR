@@ -27,7 +27,7 @@ from typing import Literal
 import cv2
 import numpy as np
 
-from app.answer import guards
+from app.answer import guards, kinds
 from app.answer.llm import AnswerLlm, LlmError
 from app.answer.routing import (
     HANDWRITING,
@@ -445,9 +445,25 @@ def _answer(pages: list[dict], questions: list[str], alm: AnswerLlm, review: lis
             page = c["page"]
             verified = page in texts and guards.located(c["quote"], texts[page], originals[page])
             citations.append({"page": page, "quote": c["quote"], "verified": verified})
-        if not a["found"]:
-            out.append({"question": q, "status": "not_found", "answer": a["answer"] or NOT_FOUND[_lang(q)],
-                        "citations": [], "needsReview": truncated or bool(degraded_pages)})
+        # Checks by the service itself (the model's own labels proved unreliable, app/answer/kinds.py): the value it
+        # copied must be in the document, and must be the right kind (not a date given as a name).
+        value = a.get("value")
+        value = value.strip() if isinstance(value, str) else ""
+        problem = None
+        if a["found"]:
+            if value and not any(guards.located(value, t, originals[n]) for n, t in texts.items()):
+                problem = "the value the text model gave is not in the document"
+            elif why := kinds.clash(q, value or a["answer"]):
+                problem = f"the text model's answer is {why}"
+        if problem:
+            cited = citations[0]["page"] if citations else None
+            review.append(_item(cited, f"{problem}: treated as not found", "inconsistent", "llm",
+                                quote=value or a["answer"]))
+        clash = problem is not None
+        if not a["found"] or clash:
+            # always the service's own wording: the model's could be wrong (it mixed in other scripts)
+            out.append({"question": q, "status": "not_found", "answer": NOT_FOUND[_lang(q)], "citations": [],
+                        "needsReview": truncated or bool(degraded_pages) or clash})
             continue
         flagged = any(it["page"] == c["page"] and it["quote"] and guards.overlaps(it["quote"], c["quote"])
                       for c in citations for it in review)

@@ -73,11 +73,11 @@ def test_value_separators_and_digit_shapes_are_not_a_mismatch():
     assert "value_mismatch" not in cats(items)
 
 
-def test_a_swapped_real_word_is_a_line_disagreement():
-    nuqta = "عقد إيجار رقم 4471\nالمبلغ 1250 ريال سعودي\nيلتزم المؤجر بدفع الإيجار"  # المستأجر -> المؤجر
+def test_a_changed_phrase_is_a_line_disagreement():
+    nuqta = "عقد إيجار رقم 4471\nالمبلغ 1250 ريال سعودي\nيلتزم المؤجر بسداد الإيجار"  # two words differ
     items, ag = crosscheck(1, nuqta, PADDLE, S)
     item = next(it for it in items if it["category"] == "line_disagreement")
-    assert item["quote"] == "المؤجر" and item["suggestion"] == "يلتزم المستأجر بدفع الإيجار"
+    assert "المؤجر" in item["quote"] and item["suggestion"] == "يلتزم المستأجر بدفع الإيجار"
     assert item["bbox"] == PADDLE[2].bbox and item["located"] is True
     assert ag["normalized"] < 1.0
 
@@ -121,3 +121,49 @@ def test_too_many_items_are_capped_with_a_summary():
     paddle = lines(*[f"سطر رقم {i} من الصفحة" for i in range(10)])
     items, _ = crosscheck(1, "نص مختلف تماما", paddle, s)
     assert len(items) == 3 and "more disagreements" in items[-1]["reason"]
+
+
+def test_paddles_own_arabic_errors_are_not_flagged():
+    """Measured on a real page (a Nafith promissory note, 2026-11-29): PaddleOCR glues words, drops letters and its
+    English recognizer adds Latin junk to Arabic boxes. Nuqta read the page right."""
+    paddle = [OcrLine(text=t, confidence=c, bbox=[0.1, i / 10, 0.9, (i + 0.8) / 10]) for i, (t, c) in enumerate([
+        ("تفاصيل السند دالة السند il تمت الموافقة algal", 0.93),
+        ("قيمة السندرقماً 1,300", 0.88),
+        ("مدينة الوفاء clgl واحد ألف و تلادثمائة رال سعودي J l", 0.85),
+        ("الإسم py شركة بعد أول السعودية للتصالات", 0.92),
+        ("7001790299 الرقم الوطني الموحد gall igl l", 0.92),
+        ("وفمبراافقامسماداأرة 1448 l16 l-2:07,202626", 0.68),  # PaddleOCR itself is unsure: not used
+    ])]
+    nuqta = ("تفاصيل السند حالة السند تمت الموافقة قيمة السند رقماً 1,300 ر.س مدينة الوفاء واحد ألف و ثلاثمائة "
+             "ريال سعودي الإسم شركة بعد أول السعودية للاتصالات الرقم الوطني الموحد 7001790299 نوفمبر 26, 2026, 2:07 م "
+             "الخميس 16 جمادى الآخرة 1448 ه")
+    items, ag = crosscheck(1, nuqta, paddle, S)
+    # No number is flagged; PaddleOCR's worst lines may still cost a text flag or two (3 on the whole real page)
+    assert not [it for it in items if it["category"] == "value_mismatch"] and len(items) <= 2
+
+
+def test_a_single_swapped_word_in_a_short_line_is_caught():
+    nuqta = "عقد إيجار رقم 4471\nالمبلغ 1250 ريال سعودي\nيلتزم المؤجر بدفع الإيجار"  # المستأجر -> المؤجر
+    items, ag = crosscheck(1, nuqta, PADDLE, S)
+    assert [it["category"] for it in items] == ["line_disagreement"] and ag["normalized"] < 1.0
+
+
+def test_a_digit_run_missing_on_either_side_is_reported():
+    paddle = lines("رقم الهوية 2074579950")
+    items, _ = crosscheck(1, "رقم الهوية 207457995", paddle, S)  # Nuqta dropped a digit
+    assert [it["quote"] for it in items if it["category"] == "value_mismatch"] == ["2074579950"]
+
+
+def test_words_confirmed_elsewhere_and_non_latin_junk_are_not_flagged():
+    paddle = lines("الدائن شركة المثال للتجارة", "أتعهد بأن أدفع لأرشركة د أ للتجا دون شرط",
+                   "الإطلاع ξuby تاريخ الإستحقاق")
+    nuqta = "الدائن شركة المثال للتجارة\nأتعهد بأن أدفع لأمر شركة المثال للتجارة دون شرط\nالإطلاع تاريخ الإستحقاق"
+    items, _ = crosscheck(1, nuqta, paddle, S)
+    assert items == []
+
+
+def test_markdown_mode_markup_and_image_placeholders_are_ignored():
+    paddle = lines("تفاصيل المدين", "الإسم", "رقم الهوية 2074579950")
+    nuqta = "**تفاصيل المدين**\n<img>image here</img>\n**الإسم**\n**رقم الهوية**\n2074579950"
+    items, _ = crosscheck(1, nuqta, paddle, S)
+    assert items == []

@@ -82,6 +82,8 @@ class AnswerLlm:
             if any(a is None for a in ordered):  # indexes missing or repeated: fall back to the order given
                 ordered = got
             return [{"found": bool(a["found"]), "answer": str(a.get("answer") or ""),
+                     "asks": str(a.get("asks") or "text"), "value": a.get("value"),
+                     "valueKind": str(a.get("valueKind") or "text"),
                      "citations": [{"page": int(c["page"]), "quote": str(c["quote"])}
                                    for c in a.get("citations") or []]} for a in ordered]
 

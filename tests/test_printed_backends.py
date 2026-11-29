@@ -109,3 +109,20 @@ def test_invalid_configuration_refuses_to_start():
         PrintedService(S.model_copy(update={"printed_ar_base_url": ""}))
     with pytest.raises(ConfigError, match="PRINTED_LINE_AGREE_MIN"):
         PrintedService(S.model_copy(update={"printed_line_agree_min": 1.5}))
+
+
+def test_every_llm_call_has_the_fixed_seed():
+    import httpx as _httpx
+
+    from app.detection.llm import LlmClient
+    seen = {}
+
+    def handler(request):
+        if request.url.path.endswith("/models"):
+            return _httpx.Response(200, json={"data": []})
+        seen.update(json.loads(request.content))
+        return _httpx.Response(200, json={"choices": [{"message": {"content": "{\"a\": 1}"}, "finish_reason": "stop"}]})
+
+    LlmClient(S, transport=_httpx.MockTransport(handler)).chat_json("m", "sys", "user", {"type": "object"}, "x", 5, 50,
+                                                                    lambda d: d)
+    assert seen["seed"] == 42 and seen["temperature"] == 0

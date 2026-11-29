@@ -64,9 +64,20 @@ def strip_low_marks(text: str) -> str:
     return text.replace(LOW_OPEN, "").replace(LOW_CLOSE, "")
 
 
+_IMG = re.compile(r"<img>.*?</img>", re.IGNORECASE | re.DOTALL)  # Nuqta's placeholder for logos, QR codes, stamps
+_MARKUP = re.compile(r"<[^<>]{1,200}>|\*\*|__|^#{1,6}\s+", re.MULTILINE)  # HTML tags, **bold**, # headings
+
+
+def strip_markup(text: str) -> str:
+    """Markdown / HTML markup of a document VLM's markdown mode, and its image placeholders (for comparing only)."""
+    return _MARKUP.sub(" ", _IMG.sub(" ", text))
+
+
 def _key(text: str) -> str:
-    """For comparing only: NFKC, digits unified (١٢٣ -> 123), Arabic letter variants and tashkeel, case, spacing."""
-    return " ".join(normalize_for_match(clean_text(strip_low_marks(text), fix_reversed=False)).split()).casefold()
+    """For comparing only: NFKC, digits unified (١٢٣ -> 123), Arabic letter variants and tashkeel, case, spacing,
+    Markdown/HTML markup."""
+    text = strip_markup(strip_low_marks(text))
+    return " ".join(normalize_for_match(clean_text(text, fix_reversed=False)).split()).casefold()
 
 
 def match_key(text: str) -> str:

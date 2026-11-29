@@ -97,11 +97,12 @@ class Change(_Out):
 
 
 class Agreement(_Out):
-    """Printed extract-and-answer, Arabic pages: how much Nuqta's and PaddleOCR's readings agree (0-1). Word-level
-    similarity of two readings, NOT accuracy: both can agree and be wrong."""
+    """Printed extract-and-answer, Arabic pages: how much Nuqta's and PaddleOCR's readings agree (0-1). Similarity of
+    two readings, NOT accuracy: both can agree and be wrong, and PaddleOCR misreads printed Arabic often."""
 
-    raw: float | None = Field(description="On the words as read")
-    normalized: float | None = Field(description="Tashkeel, letter variants, digit shapes and punctuation ignored")
+    raw: float | None = Field(description="Characters as read (spaces ignored)")
+    normalized: float | None = Field(description="Characters with tashkeel, letter variants, digit shapes, "
+                                                 "punctuation and PaddleOCR's Latin junk on Arabic lines ignored")
     paddleWordsFound: float | None = Field(description="Share of PaddleOCR's words found in Nuqta's reading (text "
                                                        "that moved, e.g. table columns, included)")
     nuqtaWordsSupported: float | None = Field(description="Share of Nuqta's words that PaddleOCR's reading has too")

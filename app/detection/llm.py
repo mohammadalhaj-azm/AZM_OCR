@@ -237,6 +237,7 @@ class LlmClient:
             "model": model,
             "messages": messages,
             "temperature": 0,
+            **({"seed": self.s.llm_seed} if self.s.llm_seed is not None else {}),
             "max_tokens": max_tokens,
             "response_format": {"type": "json_schema",
                                 "json_schema": {"name": schema_name, "schema": schema, "strict": True}},

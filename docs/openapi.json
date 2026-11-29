@@ -1121,7 +1121,7 @@
               }
             ],
             "title": "Raw",
-            "description": "On the words as read"
+            "description": "Characters as read (spaces ignored)"
           },
           "normalized": {
             "anyOf": [
@@ -1133,7 +1133,7 @@
               }
             ],
             "title": "Normalized",
-            "description": "Tashkeel, letter variants, digit shapes and punctuation ignored"
+            "description": "Characters with tashkeel, letter variants, digit shapes, punctuation and PaddleOCR's Latin junk on Arabic lines ignored"
           },
           "paddleWordsFound": {
             "anyOf": [
@@ -1168,7 +1168,7 @@
           "nuqtaWordsSupported"
         ],
         "title": "Agreement",
-        "description": "Printed extract-and-answer, Arabic pages: how much Nuqta's and PaddleOCR's readings agree (0-1). Word-level\nsimilarity of two readings, NOT accuracy: both can agree and be wrong."
+        "description": "Printed extract-and-answer, Arabic pages: how much Nuqta's and PaddleOCR's readings agree (0-1). Similarity of\ntwo readings, NOT accuracy: both can agree and be wrong, and PaddleOCR misreads printed Arabic often."
       },
       "Answer": {
         "properties": {
@@ -1241,7 +1241,7 @@
               }
             ],
             "title": "Questions",
-            "description": "A question about the document; repeat the field for several (at most ANSWER_MAX_QUESTIONS)"
+            "description": "A question about the document; repeat the field for several (at most ANSWER_MAX_QUESTIONS). A single value may also hold several: a JSON list ([\"q1\", \"q2\"]) or comma-separated (what the /docs page sends); commas inside numbers (1,300) and Arabic commas (،) don't split"
           },
           "mode": {
             "anyOf": [
@@ -1400,7 +1400,7 @@
               }
             ],
             "title": "Questions",
-            "description": "A question about the document; repeat the field for several (at most ANSWER_MAX_QUESTIONS)"
+            "description": "A question about the document; repeat the field for several (at most ANSWER_MAX_QUESTIONS). A single value may also hold several: a JSON list ([\"q1\", \"q2\"]) or comma-separated (what the /docs page sends); commas inside numbers (1,300) and Arabic commas (،) don't split"
           },
           "lang": {
             "anyOf": [

@@ -41,6 +41,9 @@ class Settings(BaseSettings):
     # vLLM: '{"chat_template_kwargs": {"enable_thinking": false}}'
     llm_extra_body: str = '{"reasoning_effort": "none"}'
     llm_max_chars: int = 5000  # longer text is truncated (head + tail)
+    # Sent with every LLM call (Ollama and vLLM honour it): with temperature 0 alone, the same questions on the same
+    # page gave different answers between runs (measured 2026-11-29); with a seed they were identical. Empty = none.
+    llm_seed: int | None = 42
     vision_enabled: bool = True
     vision_threshold: float = 0.7  # use vision when combined confidence is below this
     vision_max_side: int = 1024  # downscale images sent to the vision model (CPU speed)
@@ -164,7 +167,10 @@ class Settings(BaseSettings):
     # transformers backend: auto = bfloat16 on GPUs that support it (L4, A10, A100...), float16 on older ones (T4),
     # float32 on CPU (very slow: about 19 GB RAM and minutes per page)
     printed_ar_dtype: Literal["auto", "float32", "bfloat16", "float16"] = "auto"
-    printed_ar_prompt_mode: Literal["as-written", "bare", "markdown"] = "as-written"  # the model card's prompts
+    # The model card's prompts. as-written returns plain text (a real form came back as one line); markdown keeps the
+    # layout (one field per line, **labels**, HTML tables) but on that form it was 30% slower, reordered blocks (more
+    # false cross-check flags) and did not improve the answers (measured 2026-11-29).
+    printed_ar_prompt_mode: Literal["as-written", "bare", "markdown"] = "as-written"
     printed_ar_max_pixels: int = 2_400_000  # the model's training size: pages are resized to about this (card)
     printed_ar_max_new_tokens: int = 8192  # per page (the card's value)
     printed_ar_concurrency: int = 8  # Arabic pages of one job read at once (openai; transformers reads one at a time)
@@ -184,7 +190,9 @@ class Settings(BaseSettings):
     printed_text_layer: Literal["ocr_arabic", "ocr_all", "keep"] = "ocr_arabic"
     # Cross-check of the two readings of an Arabic page (Nuqta vs PaddleOCR). STARTING VALUE, NOT CALIBRATED.
     printed_crosscheck: bool = True
-    printed_line_agree_min: float = 0.90  # a PaddleOCR line less similar than this to Nuqta's best match is flagged
+    # a confident PaddleOCR line with less than this share of its letters at that place in Nuqta's reading is flagged.
+    # 0.90 flagged correct lines on a real page (PaddleOCR's own Arabic letter errors cost ~10%).
+    printed_line_agree_min: float = 0.80
     printed_max_review_items: int = 30  # cross-check items per page (the rest is counted in one item)
 
     # Detection

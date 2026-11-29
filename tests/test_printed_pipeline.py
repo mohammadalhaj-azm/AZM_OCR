@@ -187,3 +187,34 @@ def test_answers_from_a_fallback_page_need_review():
                                                                   "citations": []}]})
     out = run(FakeEngine(ocr(ARABIC)), StubNuqta(error=DOWN), not_found, questions=["اسم الدائن"])
     assert out["answers"][0]["status"] == "not_found" and out["answers"][0]["needsReview"] is True
+
+
+def test_an_answer_of_the_wrong_kind_is_not_found():
+    """Server finding: the debtor's name field is empty and qwen3 answered the signing date printed after the name
+    label. The model now states the kinds; a date as a name is treated as not found and flagged."""
+    def reply(user):
+        return {"answers": [
+            {"index": 1, "asks": "name", "value": "4471", "valueKind": "number", "found": True,
+             "answer": "اسم المدين هو 4471", "citations": [{"page": 1, "quote": "عقد إيجار رقم 4471"}]},
+            {"index": 2, "asks": "amount", "value": "1250", "valueKind": "amount", "found": True,
+             "answer": "1250 ريال", "citations": [{"page": 1, "quote": "المبلغ ١٢٥٠ ريال سعودي"}]},
+            {"index": 3, "asks": "number", "value": "", "valueKind": "text", "found": False,
+             "answer": "الدокумент لا يحتوي على رقم الجوال", "citations": []}]}
+    out = run(FakeEngine(ocr(ARABIC)), StubNuqta(), FakeLlmServer(document_qa=reply),
+              questions=["ما اسم المدين؟", "ما المبلغ؟", "ما رقم جوال المدين؟"])
+    name, amount, phone = out["answers"]
+    assert name["status"] == "not_found" and name["needsReview"] is True and name["citations"] == []
+    assert name["answer"] == "لا يحتوي المستند على هذه المعلومة."
+    assert any(it["category"] == "inconsistent" and "a number given as a name" in it["reason"] for it in out["review"])
+    assert amount["status"] == "answered" and amount["needsReview"] is False
+    assert phone["answer"] == "لا يحتوي المستند على هذه المعلومة."  # never the model's own (mixed-script) wording
+
+
+def test_a_value_that_is_not_in_the_document_is_not_found():
+    def reply(user):
+        return {"answers": [{"index": 1, "asks": "name", "value": "نوعاً", "valueKind": "name", "found": True,
+                             "answer": "اسم المدين نوعاً", "citations": [{"page": 1, "quote": "عقد إيجار"}]}]}
+    out = run(FakeEngine(ocr(ARABIC)), StubNuqta(), FakeLlmServer(document_qa=reply), questions=["ما اسم المدين؟"])
+    a = out["answers"][0]
+    assert a["status"] == "not_found" and a["needsReview"] is True
+    assert any("not in the document" in it["reason"] for it in out["review"])

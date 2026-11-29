@@ -119,3 +119,26 @@ def test_scope(printed_client):
     c, _ = printed_client()
     assert ask(c, headers={"X-Api-Key": "wrong"}).status_code == 401
     assert ask(c, headers={"X-Api-Key": KEY}).status_code == 202
+
+
+@pytest.mark.parametrize("sent,expected", [
+    # Swagger UI (/docs) joins a list into one comma-separated value: seen on the server, only the first was answered
+    (["ما هو رقم الهوية,ما هو رقم السند,ما هي مدينة الوفاء"],
+     ["ما هو رقم الهوية", "ما هو رقم السند", "ما هي مدينة الوفاء"]),
+    (['["ما هو المبلغ؟", "Is 1,300 the amount, or not?"]'], ["ما هو المبلغ؟", "Is 1,300 the amount, or not?"]),
+    (["هل المبلغ 1,300 ريال؟"], ["هل المبلغ 1,300 ريال؟"]),  # a comma inside a number never splits
+    (["ما اسم الدائن، ورقمه الموحد؟"], ["ما اسم الدائن، ورقمه الموحد؟"]),  # nor an Arabic comma
+    (["What is the name, please?", "ID?"], ["What is the name, please?", "ID?"]),  # repeated fields: as sent
+])
+def test_questions_in_every_form(printed_client, sent, expected):
+    c, _ = printed_client()
+    job_id = ask(c, questions=sent).json()["jobId"]
+    assert c.app.state.store.get(job_id).options["answer"]["questions"] == expected
+    job = wait_done(c, job_id)
+    assert [a["question"] for a in job["answers"]] == expected
+
+
+def test_a_broken_json_list_is_422(printed_client):
+    c, _ = printed_client()
+    r = ask(c, questions=['["unclosed'])
+    assert r.status_code == 422 and "JSON list" in r.json()["error"]["message"]
