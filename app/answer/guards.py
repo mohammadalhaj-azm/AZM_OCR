@@ -69,6 +69,11 @@ def _key(text: str) -> str:
     return " ".join(normalize_for_match(clean_text(strip_low_marks(text), fix_reversed=False)).split()).casefold()
 
 
+def match_key(text: str) -> str:
+    """The comparison form of a text used by `located` (public, for the printed cross-check)."""
+    return _key(text)
+
+
 def located(quote: str, *texts: str) -> bool:
     """The quote occurs in one of the texts (Arabic letter variants, tashkeel, case and whitespace ignored)."""
     q = _key(quote)

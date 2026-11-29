@@ -21,12 +21,13 @@ from app.api import audit, errors, middleware, webhook
 from app.api.clients import load_clients
 from app.api.deps import max_request_bytes
 from app.api.metrics import Metrics
-from app.api.routes import answer, documents, extract, handwriting, health, jobs
+from app.api.routes import answer, documents, extract, handwriting, health, jobs, printed
 from app.api.store import JobStore, make_store
 from app.api.worker import AnalyzeFn, Worker
 from app.config import Settings, get_settings
 from app.handwriting import HandwritingService
 from app.pipeline import Services, analyze
+from app.printed import PrintedService
 from app.privacy import apply_offline_env
 
 log = logging.getLogger("app.api")
@@ -41,7 +42,8 @@ def keep_uploads_in_memory(max_body: int) -> None:
 
 def create_app(settings: Settings | None = None, services: Any = None, analyze_fn: AnalyzeFn = analyze,
                store: JobStore | None = None, webhook_transport: httpx.BaseTransport | None = None,
-               handwriting_service: HandwritingService | None = None) -> FastAPI:
+               handwriting_service: HandwritingService | None = None,
+               printed_service: PrintedService | None = None) -> FastAPI:
     settings = settings or get_settings()
     clients = load_clients(settings)  # CLIENTS_FILE, or API_KEYS; ConfigError when invalid
     # ENVIRONMENT=production: refuse to start with an unsafe configuration
@@ -51,6 +53,8 @@ def create_app(settings: Settings | None = None, services: Any = None, analyze_f
     store = store or make_store(settings)
     # Experimental handwriting OCR: its own service, separate from the pipeline (ConfigError when misconfigured)
     hw = handwriting_service or HandwritingService(settings)
+    # Experimental printed Arabic OCR (Nuqta), used by printed extract-and-answer (ConfigError when misconfigured)
+    pr = printed_service or PrintedService(settings)
     metrics = Metrics()
     max_body = max_request_bytes(settings)
     keep_uploads_in_memory(max_body)
@@ -78,6 +82,8 @@ def create_app(settings: Settings | None = None, services: Any = None, analyze_f
             svc.report_fallbacks(on_fallback)
         if hasattr(svc, "handwriting") and svc.handwriting is None:
             svc.handwriting = hw  # extract-and-answer reads handwritten pages with the same model instance
+        if hasattr(svc, "printed") and svc.printed is None:
+            svc.printed = pr
         client = httpx.Client(timeout=settings.webhook_timeout_s, transport=webhook_transport)
         dispatcher = webhook.Dispatcher(store, client, clients, settings, metrics)  # sends due webhooks from the store
         worker = Worker(settings, store, analyze_fn, svc, dispatcher, metrics)
@@ -86,6 +92,8 @@ def create_app(settings: Settings | None = None, services: Any = None, analyze_f
         worker.start()
         if hw.enabled and settings.handwriting_warmup:
             threading.Thread(target=hw.warmup, name="handwriting-warmup", daemon=True).start()
+        if pr.enabled and settings.printed_ar_warmup:
+            threading.Thread(target=pr.warmup, name="printed-warmup", daemon=True).start()
         if admin is not None:
             admin.start(app)
         yield
@@ -95,6 +103,7 @@ def create_app(settings: Settings | None = None, services: Any = None, analyze_f
         dispatcher.stop()  # pending webhooks stay in the store
         client.close()
         hw.close()
+        pr.close()
         store.close()
 
     app = FastAPI(title="OCR + ID detection", version=__version__, lifespan=lifespan,
@@ -104,6 +113,7 @@ def create_app(settings: Settings | None = None, services: Any = None, analyze_f
     app.state.settings, app.state.store, app.state.metrics = settings, store, metrics
     app.state.clients, app.state.analyze_fn, app.state.admin = clients, analyze_fn, admin
     app.state.handwriting = hw
+    app.state.printed = pr
     app.state.ref_hash = audit.ref_hasher(settings)  # externalId -> its hash in the audit trail
     app.state.extract_slots = threading.BoundedSemaphore(max(1, settings.extract_max_concurrent))
     app.state.client_extract_slots = {c.id: threading.BoundedSemaphore(c.extract_concurrent)
@@ -117,9 +127,11 @@ def create_app(settings: Settings | None = None, services: Any = None, analyze_f
     app.include_router(extract.router, max_body_size=max_body)
     app.include_router(handwriting.router, max_body_size=max_body)  # experimental
     app.include_router(answer.router, max_body_size=max_body)  # experimental
+    app.include_router(printed.router, max_body_size=max_body)  # experimental
     app.include_router(jobs.router)
     app.include_router(health.router)
     app.include_router(handwriting.status_router)
+    app.include_router(printed.status_router)
     if settings.metrics_enabled:
         app.include_router(health.metrics_router)
     if admin is not None:

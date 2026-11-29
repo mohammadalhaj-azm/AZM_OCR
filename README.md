@@ -948,6 +948,66 @@ uv run python -m eval.run_routing_eval D:\private\routing-samples --vision   # +
 `eval/out/routing-<timestamp>/report.md` has the confusion matrix and PaddleOCR's confidence and low-confidence
 share per label (set the thresholds between the labels' ranges). It contains no document text.
 
+## Printed extract-and-answer (experimental)
+
+`POST /v1/printed/extract-and-answer` is for **printed** Arabic and English documents. It is an async job like
+`/v1/extract-and-answer`, with the same `questions`, and the result comes from `GET /v1/jobs/{id}`. The handwriting
+model plays no part.
+
+1. **Language, per page** (`app/printed/routing.py`).
+   - Text layers are taken as they are.
+   - Every scanned page or image is read by PaddleOCR first. Both its recognizers read every box, so its reading shows
+     the script even where the Arabic is badly read.
+   - A page with at least `PRINTED_AR_MIN_LETTERS` Arabic letters, making up at least `PRINTED_AR_MIN_SHARE` of all
+     letters, is **Arabic**. Pages that mix Arabic and English count as Arabic too.
+   - Every other page is **English** and keeps PaddleOCR's reading.
+   - `lang=ar|en` overrides the decision. The counts are in `pages[].route.signals`. The thresholds are **not
+     calibrated**.
+2. **Arabic pages are read by
+   [Nuqta-Arabic-OCR-4B](https://huggingface.co/SalahALHaismawi/Nuqta-Arabic-OCR-4B)**.
+   - The model is a Qwen3.5-4B fine-tune, licensed Apache-2.0 and pinned to `PRINTED_AR_REVISION`.
+   - It runs on a vLLM server (`docker-compose.printed.yml`) or in the process (`PRINTED_AR_BACKEND=transformers`).
+   - The model card's prompt, input size (2.4 MP) and greedy decoding are used. Images are sent as lossless PNG.
+   - Its reading is the page text, exactly as the model wrote it. `confidence` is `null`: no calibrated confidence
+     exists.
+   - Pages go to the model while PaddleOCR still reads later pages, and up to `PRINTED_AR_CONCURRENCY` pages are read
+     at once.
+3. **Cross-check** (`app/printed/crosscheck.py`).
+   - PaddleOCR's reading stays as a second, independent reading (`pages[].readings`).
+   - Every place where the two disagree becomes a review item with PaddleOCR's line box (`bbox`):
+     - `value_mismatch`: a number, date, amount or ID that only one reader saw. These matter most.
+     - `line_disagreement`: a PaddleOCR line that Nuqta's reading matches below `PRINTED_LINE_AGREE_MIN`. `quote` is
+       Nuqta's reading and `suggestion` is PaddleOCR's.
+     - `missing_text`: Nuqta has nothing for a PaddleOCR line, so it may have dropped it.
+     - `unsupported_text`: Nuqta read words that PaddleOCR has nothing for, so they may be invented.
+   - The comparison ignores tashkeel, letter variants, digit shapes, punctuation and markup, and text read in another
+     order (for example table columns).
+   - `pages[].agreement` gives `raw` and `normalized` word-level similarity, plus `paddleWordsFound` and
+     `nuqtaWordsSupported`. Agreement is **not accuracy**: both readers can agree and still be wrong.
+4. **Answers** come from `finish` in `app/answer`, as in extract-and-answer: from the document only, with page
+   citations checked. An answer whose citation overlaps a review item gets `needsReview: true`.
+   - The text is **not corrected** by the LLM unless `correct=true`. A study of VLMs on printed Arabic found that
+     text-only LLM correction made 6 of 7 OCR systems worse
+     ([arXiv 2605.27750](https://arxiv.org/abs/2605.27750)).
+
+If the model can't be used, the Arabic page falls back to PaddleOCR's reading with the warning `printed_ar_unavailable`
+and a review item. With `PRINTED_AR_FALLBACK=fail`, the job fails with that error code instead.
+
+`GET /health/printed` shows the model's status. Deployment and first run are in docs/DEPLOY-EC2.md, sections 11 and 12.
+
+```bash
+curl -s -H "X-Api-Key: $KEY" -F file=@contract.pdf -F "questions=ما هو مبلغ الإيجار؟" \
+     -F "questions=What is the contract number?" http://127.0.0.1:8000/v1/printed/extract-and-answer
+curl -s -H "X-Api-Key: $KEY" "http://127.0.0.1:8000/v1/jobs/<jobId>?wait=30"
+```
+
+The model's benchmark numbers are its authors' own and have not been verified here:
+- KITAB-Bench CER 0.106;
+- printed subsets 0.011 to 0.032;
+- Misraj-DocOCR CER 0.121.
+
+Judge it on your own hand-checked documents.
+
 ## Docker deployment
 
 Docker is **not** needed for local development. For a server:

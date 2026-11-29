@@ -79,6 +79,7 @@ class Routed:
     timings: dict[str, int]
     vision_used: bool = False
     handwriting: dict | None = None  # the handwriting model's info, when it read a page
+    printed: dict | None = None  # task printed_extract_and_answer: the Nuqta model and routing settings
 
 
 def shrink(img: np.ndarray, max_side: int) -> np.ndarray:

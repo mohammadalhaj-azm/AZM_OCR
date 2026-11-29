@@ -587,6 +587,163 @@
         }
       }
     },
+    "/v1/printed/extract-and-answer": {
+      "post": {
+        "tags": [
+          "experimental"
+        ],
+        "summary": "Experimental: printed Arabic/English documents: extract the text (Arabic pages by a document VLM, cross-checked with PaddleOCR), flag what needs review and answer questions (async job)",
+        "description": "Every scanned page or image is read by PaddleOCR first; its reading decides the page's language (`pages[].route.language`, with the letter counts in `route.signals`). Arabic pages are then read by Nuqta-Arabic-OCR-4B, whose reading becomes the page text; PaddleOCR's stays as the second reading, and every place where the two disagree is a review item (`value_mismatch` for numbers, dates and IDs, `line_disagreement`, `missing_text`, `unsupported_text`, with PaddleOCR's line box) and the page gets an `agreement`. English pages keep PaddleOCR's reading; text layers are taken as they are. The `questions` are answered by the local text LLM from the document only, with page citations checked against the pages. The text is NOT corrected by the LLM unless `correct=true`. Poll `GET /v1/jobs/{jobId}` (or use `callbackUrl`). At most `ANSWER_MAX_PAGES` pages.",
+        "operationId": "printed_extract_and_answer_v1_printed_extract_and_answer_post",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Retry-safe uploads: the same key, file and options return the same job (within RESULT_TTL_S)",
+              "title": "Idempotency-Key"
+            },
+            "description": "Retry-safe uploads: the same key, file and options return the same job (within RESULT_TTL_S)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_printed_extract_and_answer_v1_printed_extract_and_answer_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobCreated"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
     "/v1/jobs/{job_id}": {
       "get": {
         "summary": "Job status, and the result when done",
@@ -925,10 +1082,94 @@
           }
         }
       }
+    },
+    "/health/printed": {
+      "get": {
+        "tags": [
+          "experimental"
+        ],
+        "summary": "Experimental: status of the printed Arabic model (Nuqta): enabled, and reachable (openai backend) or downloaded / loaded (transformers). Not part of /health or /health/ready",
+        "operationId": "printed_health_health_printed_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Printed Health Health Printed Get"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
     "schemas": {
+      "Agreement": {
+        "properties": {
+          "raw": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw",
+            "description": "On the words as read"
+          },
+          "normalized": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Normalized",
+            "description": "Tashkeel, letter variants, digit shapes and punctuation ignored"
+          },
+          "paddleWordsFound": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paddlewordsfound",
+            "description": "Share of PaddleOCR's words found in Nuqta's reading (text that moved, e.g. table columns, included)"
+          },
+          "nuqtaWordsSupported": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nuqtawordssupported",
+            "description": "Share of Nuqta's words that PaddleOCR's reading has too"
+          }
+        },
+        "type": "object",
+        "required": [
+          "raw",
+          "normalized",
+          "paddleWordsFound",
+          "nuqtaWordsSupported"
+        ],
+        "title": "Agreement",
+        "description": "Printed extract-and-answer, Arabic pages: how much Nuqta's and PaddleOCR's readings agree (0-1). Word-level\nsimilarity of two readings, NOT accuracy: both can agree and be wrong."
+      },
       "Answer": {
         "properties": {
           "question": {
@@ -1138,6 +1379,119 @@
           "file"
         ],
         "title": "Body_handwriting_v1_handwriting_post"
+      },
+      "Body_printed_extract_and_answer_v1_printed_extract_and_answer_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "contentMediaType": "application/octet-stream",
+            "title": "File"
+          },
+          "questions": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Questions",
+            "description": "A question about the document; repeat the field for several (at most ANSWER_MAX_QUESTIONS)"
+          },
+          "lang": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lang",
+            "description": "auto (default): decide per page; ar / en: read every scanned page as Arabic (Nuqta) / English (PaddleOCR)"
+          },
+          "correct": {
+            "type": "boolean",
+            "title": "Correct",
+            "description": "true: the text LLM also corrects and formats the text (protected values masked). Off by default: LLM correction of OCR text can change correct words",
+            "default": false
+          },
+          "crossCheck": {
+            "type": "boolean",
+            "title": "Crosscheck",
+            "description": "false: no comparison of Nuqta with PaddleOCR (no crosscheck review items, no agreement)",
+            "default": true
+          },
+          "callbackUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Callbackurl",
+            "description": "Webhook URL (host must be allow-listed)"
+          },
+          "externalId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Externalid",
+            "description": "Your reference, echoed in the job and webhook (at most 128 characters)"
+          },
+          "metadata": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata",
+            "description": "JSON object echoed in the job and webhook (at most 2048 bytes)"
+          },
+          "includeBoxes": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Includeboxes",
+            "description": "Add PaddleOCR's `lines` [{text, confidence, bbox}] and the image size to OCR pages"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Profile",
+            "description": "Processing profile: one of your client's (default: its first)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_printed_extract_and_answer_v1_printed_extract_and_answer_post"
       },
       "Body_upload_v1_documents_post": {
         "properties": {
@@ -2282,7 +2636,8 @@
                 "enum": [
                   "text_layer",
                   "paddleocr",
-                  "handwriting"
+                  "handwriting",
+                  "nuqta"
                 ]
               },
               {
@@ -2352,7 +2707,8 @@
                   "type": "string",
                   "enum": [
                     "handwriting_unavailable",
-                    "handwriting_busy"
+                    "handwriting_busy",
+                    "printed_ar_unavailable"
                   ]
                 },
                 "type": "array"
@@ -2362,7 +2718,18 @@
               }
             ],
             "title": "Warnings",
-            "description": "Extract-and-answer: the handwriting model could not read the page"
+            "description": "Extract-and-answer: the handwriting model (or, printed: Nuqta) could not read the page"
+          },
+          "agreement": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Agreement"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Printed extract-and-answer: agreement of the two readings of an Arabic page; null when they were not compared"
           }
         },
         "type": "object",
@@ -2373,6 +2740,120 @@
         ],
         "title": "Page",
         "description": "A page of the result. The fields from `engine` on are only in extract-and-answer results (experimental), where\n`text` is the primary engine's reading."
+      },
+      "PrintedUsed": {
+        "properties": {
+          "backend": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "transformers",
+                  "openai"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backend"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "The model (Hugging Face id or local folder)"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision",
+            "description": "Pinned commit of the model repo (PRINTED_AR_REVISION)"
+          },
+          "servedName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Servedname"
+          },
+          "device": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device"
+          },
+          "used": {
+            "type": "boolean",
+            "title": "Used",
+            "description": "Nuqta read at least one page"
+          },
+          "promptMode": {
+            "type": "string",
+            "enum": [
+              "as-written",
+              "bare",
+              "markdown"
+            ],
+            "title": "Promptmode"
+          },
+          "maxPixels": {
+            "type": "integer",
+            "title": "Maxpixels"
+          },
+          "minLetters": {
+            "type": "integer",
+            "title": "Minletters"
+          },
+          "minShare": {
+            "type": "number",
+            "title": "Minshare"
+          },
+          "crossCheck": {
+            "type": "boolean",
+            "title": "Crosscheck"
+          },
+          "lineAgreeMin": {
+            "type": "number",
+            "title": "Lineagreemin"
+          },
+          "fallback": {
+            "type": "string",
+            "enum": [
+              "paddle",
+              "fail"
+            ],
+            "title": "Fallback"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "used",
+          "promptMode",
+          "maxPixels",
+          "minLetters",
+          "minShare",
+          "crossCheck",
+          "lineAgreeMin",
+          "fallback"
+        ],
+        "title": "PrintedUsed",
+        "description": "Printed extract-and-answer: the Arabic model and the routing / cross-check settings (starting values, not\ncalibrated)."
       },
       "Processing": {
         "properties": {
@@ -2457,6 +2938,17 @@
             ],
             "description": "Extract-and-answer: the routing settings, when a page was routed"
           },
+          "printed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PrintedUsed"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Printed extract-and-answer: the Arabic model and settings"
+          },
           "withheld": {
             "anyOf": [
               {
@@ -2491,7 +2983,8 @@
             "enum": [
               "text_layer",
               "paddleocr",
-              "handwriting"
+              "handwriting",
+              "nuqta"
             ],
             "title": "Engine"
           },
@@ -2517,7 +3010,7 @@
               }
             ],
             "title": "Confidence",
-            "description": "PaddleOCR's average confidence; always null for the handwriting model and text layers (no calibrated confidence exists)"
+            "description": "PaddleOCR's average confidence; always null for the handwriting model, Nuqta and text layers (no calibrated confidence exists)"
           },
           "warnings": {
             "items": {
@@ -2577,7 +3070,7 @@
               }
             ],
             "title": "Suggestion",
-            "description": "A proposed reading (from the LLM), or null"
+            "description": "A proposed reading (from the LLM), or the other engine's reading (crosscheck items: PaddleOCR's), or null"
           },
           "reason": {
             "type": "string",
@@ -2595,7 +3088,11 @@
               "model_warning",
               "routing",
               "protected_value",
-              "unavailable"
+              "unavailable",
+              "value_mismatch",
+              "line_disagreement",
+              "missing_text",
+              "unsupported_text"
             ],
             "title": "Category"
           },
@@ -2607,7 +3104,9 @@
               "handwriting",
               "routing",
               "readings",
-              "protected_value"
+              "protected_value",
+              "printed",
+              "crosscheck"
             ],
             "title": "Source",
             "description": "llm: flagged by the text model; the others are checks of the service itself"
@@ -2634,7 +3133,24 @@
               }
             ],
             "title": "Confidence",
-            "description": "PaddleOCR confidence of the line (ocr_confidence items)"
+            "description": "PaddleOCR confidence of the line (ocr_confidence and crosscheck items)"
+          },
+          "bbox": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array",
+                "maxItems": 4,
+                "minItems": 4
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bbox",
+            "description": "Crosscheck items: PaddleOCR's box of the line, [x0, y0, x1, y1] as fractions (0-1) of the page"
           }
         },
         "type": "object",
@@ -2672,10 +3188,11 @@
               "ocr_signals",
               "vision",
               "override",
-              "fallback"
+              "fallback",
+              "language"
             ],
             "title": "Decidedby",
-            "description": "override: the request's `mode`; fallback: ROUTING_UNCERTAIN_FALLBACK applied"
+            "description": "override: the request's `mode`; fallback: ROUTING_UNCERTAIN_FALLBACK applied; language: printed extract-and-answer (the page's language, or the request's `lang`)"
           },
           "uncertain": {
             "type": "boolean",
@@ -2688,7 +3205,8 @@
               "enum": [
                 "text_layer",
                 "paddleocr",
-                "handwriting"
+                "handwriting",
+                "nuqta"
               ]
             },
             "type": "array",
@@ -2713,6 +3231,22 @@
             "type": "array",
             "title": "Reasons",
             "description": "Short reasons (from the signals, or the vision model's own)"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "ar",
+                  "en"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language",
+            "description": "Printed extract-and-answer: ar = read by Nuqta (with PaddleOCR as the second reading), en = read by PaddleOCR"
           }
         },
         "type": "object",
@@ -2773,6 +3307,42 @@
             ],
             "title": "Inkratio",
             "description": "Ink share of the page; only measured when no text was detected"
+          },
+          "arabicLetters": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Arabicletters",
+            "description": "Printed extract-and-answer: Arabic letters in PaddleOCR's reading"
+          },
+          "latinLetters": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latinletters",
+            "description": "Printed extract-and-answer: Latin letters and digits in PaddleOCR's reading"
+          },
+          "arabicShare": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Arabicshare",
+            "description": "Printed extract-and-answer: arabicLetters / (arabicLetters + latinLetters); compared with PRINTED_AR_MIN_SHARE"
           }
         },
         "type": "object",

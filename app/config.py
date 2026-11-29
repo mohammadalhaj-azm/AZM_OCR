@@ -86,7 +86,9 @@ class Settings(BaseSettings):
 
     # Handwriting OCR (experimental, POST /v1/handwriting; see app/handwriting). Separate from the OCR above: it never
     # changes /v1/extract or /v1/documents. Model: a Qwen2.5-VL-3B fine-tune for Arabic/English handwriting.
-    handwriting_enabled: bool = True  # off = the endpoint answers 503 handwriting_unavailable
+    # Off by default for now (printed documents first): the model is neither loaded nor needed. Off = /v1/handwriting
+    # answers 503 handwriting_unavailable and extract-and-answer reads such pages with PaddleOCR (flagged).
+    handwriting_enabled: bool = False
     # transformers: the model runs in this process (pip extra `handwriting`; CPU or CUDA).
     # openai: any OpenAI-compatible server that serves the model (e.g. vLLM on a GPU machine).
     handwriting_backend: Literal["transformers", "openai"] = "transformers"
@@ -141,6 +143,43 @@ class Settings(BaseSettings):
     # handwriting / printed = that engine only. The page is marked `uncertain` in every case.
     routing_uncertain_fallback: Literal["both", "handwriting", "printed"] = "both"
     route_printed_arabic: Literal["paddle", "handwriting"] = "paddle"  # engine for printed Arabic scans
+
+    # Printed Arabic OCR (experimental, POST /v1/printed/extract-and-answer; see app/printed): scanned pages whose
+    # PaddleOCR reading is Arabic are read again by a document VLM (Nuqta-Arabic-OCR-4B, a Qwen3.5-4B fine-tune,
+    # Apache-2.0); PaddleOCR's reading is kept as an independent second reading and every disagreement is flagged.
+    # English pages stay on PaddleOCR. Then the questions are answered as in extract-and-answer.
+    printed_ar_enabled: bool = True  # off = the endpoint answers 503 printed_unavailable
+    # openai: an OpenAI-compatible server (vLLM, docker-compose.printed.yml): fastest, batches pages.
+    # transformers: the model runs in this process (pip extra handwriting / handwriting-cuda), one page at a time.
+    printed_ar_backend: Literal["openai", "transformers"] = "openai"
+    printed_ar_model: str = "SalahALHaismawi/Nuqta-Arabic-OCR-4B"  # HF id or local folder (transformers backend)
+    # Pinned commit of the model repo, so every result comes from the same weights (download + transformers backend;
+    # vLLM gets it as --revision). Empty = the latest version.
+    printed_ar_revision: str = "b143789983fd077b7a3da65115a554df72823bae"
+    printed_ar_base_url: str = "http://127.0.0.1:8003/v1"  # openai backend (compose: http://vllm-printed:8000/v1)
+    printed_ar_api_key: str = ""
+    printed_ar_served_name: str = "nuqta-4b"  # openai backend: vLLM --served-model-name
+    printed_ar_timeout_s: float = 300.0  # per page (openai backend)
+    printed_ar_device: Literal["auto", "cpu", "cuda"] = "auto"  # transformers backend; auto = cuda if available
+    # transformers backend: auto = bfloat16 on GPUs that support it (L4, A10, A100...), float16 on older ones (T4),
+    # float32 on CPU (very slow: about 19 GB RAM and minutes per page)
+    printed_ar_dtype: Literal["auto", "float32", "bfloat16", "float16"] = "auto"
+    printed_ar_prompt_mode: Literal["as-written", "bare", "markdown"] = "as-written"  # the model card's prompts
+    printed_ar_max_pixels: int = 2_400_000  # the model's training size: pages are resized to about this (card)
+    printed_ar_max_new_tokens: int = 8192  # per page (the card's value)
+    printed_ar_concurrency: int = 8  # Arabic pages of one job read at once (openai; transformers reads one at a time)
+    printed_ar_warmup: bool = False  # transformers backend: load the model at startup instead of on the first page
+    # Arabic page and the model can't be used: paddle = PaddleOCR's reading, flagged (warning printed_ar_unavailable
+    # + review item); fail = the job fails with printed_ar_unavailable
+    printed_ar_fallback: Literal["paddle", "fail"] = "paddle"
+    # Language of a scanned page, from PaddleOCR's reading (both recognizers read every box). STARTING VALUES, NOT
+    # CALIBRATED: a page is Arabic with at least this many Arabic letters and at least this share of all letters.
+    printed_ar_min_letters: int = 20
+    printed_ar_min_share: float = 0.30
+    # Cross-check of the two readings of an Arabic page (Nuqta vs PaddleOCR). STARTING VALUE, NOT CALIBRATED.
+    printed_crosscheck: bool = True
+    printed_line_agree_min: float = 0.90  # a PaddleOCR line less similar than this to Nuqta's best match is flagged
+    printed_max_review_items: int = 30  # cross-check items per page (the rest is counted in one item)
 
     # Detection
     id_patterns_path: Path = Path("config/id_patterns.yaml")

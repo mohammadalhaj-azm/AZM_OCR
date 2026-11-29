@@ -150,6 +150,7 @@ def qa_schema(n: int) -> dict:
 def correction_input(text: str, engine: str, warnings: list[str], reference: str | None) -> str:
     """The user message of a correction call. `text` / `reference` are already masked."""
     source = {"paddleocr": "printed-text OCR", "handwriting": "a handwriting-recognition model",
+              "nuqta": "an Arabic document OCR model (vision-language model)",
               "text_layer": "the file's own text layer (no recognition errors expected, only typos)"}.get(engine,
                                                                                                          engine)
     parts = [f"Read by: {source}."]

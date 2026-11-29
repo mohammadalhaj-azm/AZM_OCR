@@ -46,35 +46,48 @@ class Line(_Out):
 
 # Building blocks of extract-and-answer pages (experimental, may change)
 
-Engine = Literal["text_layer", "paddleocr", "handwriting"]
+Engine = Literal["text_layer", "paddleocr", "handwriting", "nuqta"]  # nuqta: printed Arabic (app/printed)
 PageKind = Literal["printed", "handwritten", "mixed", "no_text", "unknown"]
 
 
 class RouteSignals(_Out):
     """PaddleOCR's numbers for a scanned page or image (what the routing decided on)."""
 
+    _omit_if_none = frozenset({"arabicLetters", "latinLetters", "arabicShare"})
+
     detected: int = Field(description="Text regions the detector found")
     read: int = Field(description="Regions recognized with a score >= OCR_MIN_SCORE")
     meanConfidence: float | None = Field(description="Mean recognition confidence 0-1; null when nothing was read")
     lowConfidenceShare: float | None = Field(description="Share of read regions below ROUTING_LOW_LINE_CONF")
     inkRatio: float | None = Field(description="Ink share of the page; only measured when no text was detected")
+    arabicLetters: int | None = Field(None, description="Printed extract-and-answer: Arabic letters in PaddleOCR's "
+                                                        "reading")
+    latinLetters: int | None = Field(None, description="Printed extract-and-answer: Latin letters and digits in "
+                                                       "PaddleOCR's reading")
+    arabicShare: float | None = Field(None, description="Printed extract-and-answer: arabicLetters / (arabicLetters "
+                                                        "+ latinLetters); compared with PRINTED_AR_MIN_SHARE")
 
 
 class Route(_Out):
+    _omit_if_none = frozenset({"language"})
+
     kind: PageKind = Field(description="unknown: unclear from PaddleOCR's signals and no vision verdict")
-    decidedBy: Literal["text_layer", "ocr_signals", "vision", "override", "fallback"] = Field(
-        description="override: the request's `mode`; fallback: ROUTING_UNCERTAIN_FALLBACK applied")
+    decidedBy: Literal["text_layer", "ocr_signals", "vision", "override", "fallback", "language"] = Field(
+        description="override: the request's `mode`; fallback: ROUTING_UNCERTAIN_FALLBACK applied; language: printed "
+                    "extract-and-answer (the page's language, or the request's `lang`)")
     uncertain: bool = Field(description="The kind is not known: review the page; both readings may be kept")
     engines: list[Engine] = Field(description="Engines whose readings were kept, the primary one first")
     signals: RouteSignals | None = Field(description="null for text-layer pages")
     reasons: list[str] = Field(description="Short reasons (from the signals, or the vision model's own)")
+    language: Language | None = Field(None, description="Printed extract-and-answer: ar = read by Nuqta (with "
+                                                        "PaddleOCR as the second reading), en = read by PaddleOCR")
 
 
 class Reading(_Out):
     engine: Engine
     text: str | None = Field(description="As the engine read it")
     confidence: float | None = Field(description="PaddleOCR's average confidence; always null for the handwriting "
-                                                 "model and text layers (no calibrated confidence exists)")
+                                                 "model, Nuqta and text layers (no calibrated confidence exists)")
     warnings: list[Literal["truncated", "repetition_loop", "blank"]]
 
 
@@ -83,12 +96,24 @@ class Change(_Out):
     corrected: str = Field(description="Words of the corrected text (empty: words were removed)")
 
 
+class Agreement(_Out):
+    """Printed extract-and-answer, Arabic pages: how much Nuqta's and PaddleOCR's readings agree (0-1). Word-level
+    similarity of two readings, NOT accuracy: both can agree and be wrong."""
+
+    raw: float | None = Field(description="On the words as read")
+    normalized: float | None = Field(description="Tashkeel, letter variants, digit shapes and punctuation ignored")
+    paddleWordsFound: float | None = Field(description="Share of PaddleOCR's words found in Nuqta's reading (text "
+                                                       "that moved, e.g. table columns, included)")
+    nuqtaWordsSupported: float | None = Field(description="Share of Nuqta's words that PaddleOCR's reading has too")
+
+
 class Page(_Out):
     """A page of the result. The fields from `engine` on are only in extract-and-answer results (experimental), where
     `text` is the primary engine's reading."""
 
     _omit_if_none = frozenset({"width", "height", "lines"})
-    _omit_if_unset = frozenset({"engine", "route", "readings", "correctedText", "changes", "warnings"})
+    _omit_if_unset = frozenset({"engine", "route", "readings", "correctedText", "changes", "warnings",
+                                "agreement"})
 
     page: int = Field(description="1-based")
     method: Literal["text_layer", "ocr"] = Field(description="text_layer: taken from the PDF/DOCX; ocr: recognized")
@@ -106,8 +131,10 @@ class Page(_Out):
     changes: list[Change] | None = Field(None, description="Extract-and-answer: word-level differences between text "
                                                            "and correctedText, computed by the service (not reported "
                                                            "by the LLM)")
-    warnings: list[Literal["handwriting_unavailable", "handwriting_busy"]] | None = Field(
-        None, description="Extract-and-answer: the handwriting model could not read the page")
+    warnings: list[Literal["handwriting_unavailable", "handwriting_busy", "printed_ar_unavailable"]] | None = Field(
+        None, description="Extract-and-answer: the handwriting model (or, printed: Nuqta) could not read the page")
+    agreement: Agreement | None = Field(None, description="Printed extract-and-answer: agreement of the two readings "
+                                                          "of an Arabic page; null when they were not compared")
 
 
 class Mrz(_Out):
@@ -175,11 +202,31 @@ class RoutingUsed(_Out):
     printedArabic: Literal["paddle", "handwriting"]
 
 
+class PrintedUsed(_Out):
+    """Printed extract-and-answer: the Arabic model and the routing / cross-check settings (starting values, not
+    calibrated)."""
+
+    backend: Literal["openai", "transformers"] | None = None
+    name: str = Field(description="The model (Hugging Face id or local folder)")
+    revision: str | None = Field(None, description="Pinned commit of the model repo (PRINTED_AR_REVISION)")
+    servedName: str | None = None
+    device: str | None = None
+    used: bool = Field(description="Nuqta read at least one page")
+    promptMode: Literal["as-written", "bare", "markdown"]
+    maxPixels: int
+    minLetters: int
+    minShare: float
+    crossCheck: bool
+    lineAgreeMin: float
+    fallback: Literal["paddle", "fail"]
+
+
 class Processing(_Out):
     """What produced this result, for audits: the service version, the processing profile, and the OCR models, rules
     file version (start of its SHA-256) and LLMs that were actually used. A part that wasn't used is left out."""
 
-    _omit_if_none = frozenset({"profile", "ocr", "rules", "llm", "vision", "withheld", "handwriting", "routing"})
+    _omit_if_none = frozenset({"profile", "ocr", "rules", "llm", "vision", "withheld", "handwriting", "routing",
+                               "printed"})
 
     version: str
     profile: str | None = Field(None, description="The processing profile (`default`: the global settings)")
@@ -191,6 +238,7 @@ class Processing(_Out):
                                                                   "it read a page")
     routing: RoutingUsed | None = Field(None, description="Extract-and-answer: the routing settings, when a page was "
                                                           "routed")
+    printed: PrintedUsed | None = Field(None, description="Printed extract-and-answer: the Arabic model and settings")
     withheld: list[Literal["text", "mrz"]] | None = Field(
         None, description="Left out by the profile (data minimization): `text` = pages[].text, fullText, "
                           "normalizedText and lines are empty and the AI models' reasons are removed; `mrz` = no "
@@ -227,22 +275,32 @@ class WebhookStatus(_Out):
 # --- Experimental: POST /v1/extract-and-answer (additive fields of the job result; may change) ----------------------
 
 ReviewCategory = Literal["illegible", "ambiguous", "possibly_misread", "inconsistent", "name", "low_confidence",
-                         "model_warning", "routing", "protected_value", "unavailable"]
+                         "model_warning", "routing", "protected_value", "unavailable",
+                         # printed extract-and-answer: Nuqta vs PaddleOCR (app/printed/crosscheck.py)
+                         "value_mismatch", "line_disagreement", "missing_text", "unsupported_text"]
 
 
 class ReviewItem(_Out):
     """Something a person should check. Never a guess presented as fact: `suggestion` is only a proposal."""
 
+    _omit_if_none = frozenset({"bbox"})
+
     page: int | None = Field(description="null: about the whole document")
     quote: str | None = Field(description="The text concerned, as in the original; null for page-level items")
-    suggestion: str | None = Field(description="A proposed reading (from the LLM), or null")
+    suggestion: str | None = Field(description="A proposed reading (from the LLM), or the other engine's reading "
+                                               "(crosscheck items: PaddleOCR's), or null")
     reason: str
     category: ReviewCategory
-    source: Literal["llm", "ocr_confidence", "handwriting", "routing", "readings", "protected_value"] = Field(
+    source: Literal["llm", "ocr_confidence", "handwriting", "routing", "readings", "protected_value", "printed",
+                    "crosscheck"] = Field(
         description="llm: flagged by the text model; the others are checks of the service itself")
     located: bool | None = Field(description="The quote was found in the original page text (false: the LLM's "
                                              "quote doesn't match it); null without a quote")
-    confidence: float | None = Field(description="PaddleOCR confidence of the line (ocr_confidence items)")
+    confidence: float | None = Field(description="PaddleOCR confidence of the line (ocr_confidence and crosscheck "
+                                                 "items)")
+    bbox: list[float] | None = Field(None, min_length=4, max_length=4,
+                                     description="Crosscheck items: PaddleOCR's box of the line, [x0, y0, x1, y1] as "
+                                                 "fractions (0-1) of the page")
 
 
 class Citation(_Out):

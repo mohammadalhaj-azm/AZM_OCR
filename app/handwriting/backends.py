@@ -96,9 +96,10 @@ WEIGHTS_INDEX = "model.safetensors.index.json"
 _REQUIRED = ("config.json", "preprocessor_config.json", "tokenizer_config.json")
 
 
-def model_cached(model: str) -> bool:
+def model_cached(model: str, required: tuple[str, ...] = _REQUIRED, revision: str | None = None) -> bool:
     """The whole model is available offline (a local folder, or the Hugging Face cache): config, processor and every
-    weight shard listed in the index (a download of only the small files doesn't count)."""
+    weight shard listed in the index (a download of only the small files doesn't count). revision: a commit hash of
+    the repo (None = the cached main branch)."""
     path = Path(model)
     if path.is_dir():
         def find(name: str) -> str | None:
@@ -111,11 +112,11 @@ def model_cached(model: str) -> bool:
 
         def find(name: str) -> str | None:
             try:
-                found = try_to_load_from_cache(model, name)
+                found = try_to_load_from_cache(model, name, revision=revision or None)
             except ValueError:  # not a valid repo id (e.g. a folder that doesn't exist)
                 return None
             return found if isinstance(found, str) else None
-    if not all(find(f) for f in _REQUIRED):
+    if not all(find(f) for f in required):
         return False
     if index := find(WEIGHTS_INDEX):
         try:

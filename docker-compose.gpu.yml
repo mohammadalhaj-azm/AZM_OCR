@@ -7,8 +7,13 @@
 #
 #   docker compose --profile setup run --rm ollama-pull        # one-time: qwen3 models (needs internet)
 #   docker compose build
-#   docker compose --profile setup run --rm handwriting-pull   # one-time: handwriting model, ~7.5 GB (needs internet)
 #   docker compose up -d
+#
+# The handwriting model is OFF for now (HANDWRITING_ENABLED=false, printed documents first) and is not downloaded by
+# `--profile setup`. To bring it back: HANDWRITING_ENABLED=true in .env, then
+#   docker compose --profile handwriting run --rm handwriting-pull   # one-time: ~7.5 GB (needs internet)
+# Printed Arabic (Nuqta): docker compose --profile setup run --rm printed-pull (one-time, ~10 GB), served by
+# vLLM with docker-compose.printed.yml.
 #
 # VRAM: Ollama keeps one model loaded (OLLAMA_MAX_LOADED_MODELS=1) next to the handwriting model once it is loaded.
 # Check the real usage with nvidia-smi before raising OLLAMA_MAX_LOADED_MODELS. OLLAMA_CONTEXT_LENGTH (set in
@@ -47,7 +52,7 @@ services:
   handwriting-pull:
     image: ocr-id-service-app:gpu
     pull_policy: never  # built by `docker compose build` (the app service)
-    profiles: [setup]
+    profiles: [handwriting]  # not in `setup` while the handwriting model is off
     env_file:
       - path: .env
         required: false
@@ -57,6 +62,22 @@ services:
       - hf-models:/opt/hf
     networks: [edge]
     command: ["uv", "run", "--no-sync", "python", "-m", "app.cli", "download-handwriting-model"]
+
+  # One-time download of the printed Arabic model (Nuqta, at PRINTED_AR_REVISION, ~10 GB) into the hf-models volume:
+  # read offline by vllm-printed (docker-compose.printed.yml) or by the app itself (PRINTED_AR_BACKEND=transformers).
+  printed-pull:
+    image: ocr-id-service-app:gpu
+    pull_policy: never  # built by `docker compose build` (the app service)
+    profiles: [setup]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      HF_HUB_OFFLINE: "0"
+    volumes:
+      - hf-models:/opt/hf
+    networks: [edge]
+    command: ["uv", "run", "--no-sync", "python", "-m", "app.cli", "download-printed-model"]
 
 volumes:
   hf-models: {}

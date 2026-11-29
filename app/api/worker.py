@@ -26,6 +26,7 @@ from app.api.store import AuditEvent, Job, JobStore
 from app.api.webhook import Dispatcher
 from app.config import Settings
 from app.extractors import FileRejected
+from app.printed import PrintedUnavailable
 
 log = logging.getLogger(__name__)
 
@@ -207,6 +208,8 @@ class Worker:
     @staticmethod
     def _error(job: Job, e: Exception) -> dict:
         if isinstance(e, FileRejected):
+            return {"code": e.code, "message": str(e)}
+        if isinstance(e, PrintedUnavailable):  # PRINTED_AR_FALLBACK=fail; the message never has document content
             return {"code": e.code, "message": str(e)}
         # never leak details: they may contain document content
         log.error("job failed job=%s error=%s", job.id, type(e).__name__)

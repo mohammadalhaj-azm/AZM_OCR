@@ -8,6 +8,8 @@ OCR DPI, and what the result keeps (`withhold` runs before the result is stored 
 
 `task="extract_and_answer"` (POST /v1/extract-and-answer, app/answer) uses the same two stages: stage 1 extracts and
 routes pages to PaddleOCR or the handwriting model, stage 2 has the LLM correct the text and answer the questions.
+`task="printed_extract_and_answer"` (POST /v1/printed/extract-and-answer, app/printed): stage 1 routes printed pages by
+language (Arabic: Nuqta, cross-checked with PaddleOCR; English: PaddleOCR), stage 2 is the same.
 """
 
 import threading
@@ -24,6 +26,7 @@ from app.detection.llm import LlmClient
 from app.extractors import extract
 from app.normalize import clean_text, detect_languages, normalize_for_match
 from app.ocr.engine import OcrPool
+from app.printed import PRINTED_TASK, extract_printed
 from app.profiles import DEFAULT_PROFILE, Profile, withhold
 from app.schemas import ExtractionResult
 
@@ -38,6 +41,7 @@ class Services:
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     on_llm_fallback: Callable[[str], None] | None = None  # for every detector (see IdDetector.on_fallback)
     handwriting: Any = None  # HandwritingService (set by create_app): extract-and-answer's handwriting engine
+    printed: Any = None  # PrintedService (set by create_app): the printed Arabic model (Nuqta)
 
     @classmethod
     def create(cls, settings: Settings) -> "Services":
@@ -79,7 +83,7 @@ class Extracted:
     detect_id: bool = True
     profile: Profile = DEFAULT_PROFILE
     settings: Settings | None = None  # the effective settings (profile applied)
-    answer: Routed | None = None  # task extract_and_answer: the routed pages
+    answer: Routed | None = None  # task extract_and_answer / printed_extract_and_answer: the routed pages
 
 
 def as_profile(profile: Profile | dict | None) -> Profile:
@@ -99,7 +103,7 @@ def extract_stage(data: bytes, filename: str, svc: Services, max_pages: int | No
     t0 = time.perf_counter()
     prof = as_profile(profile)
     settings = prof.settings_for(svc.settings)
-    if task == TASK:
+    if task in (TASK, PRINTED_TASK):
         if max_pages is None:
             max_pages = svc.settings.answer_max_pages
     elif task is not None:
@@ -109,6 +113,9 @@ def extract_stage(data: bytes, filename: str, svc: Services, max_pages: int | No
         settings = settings.model_copy(update={"max_pages": limit})
     if task == TASK:
         ex, routed = extract_routed(data, svc, settings, answer)
+        return Extracted(filename, ex, include_boxes, t0, False, prof, settings, routed)
+    if task == PRINTED_TASK:
+        ex, routed = extract_printed(data, svc, settings, answer)
         return Extracted(filename, ex, include_boxes, t0, False, prof, settings, routed)
     return Extracted(filename, extract(data, settings, svc.engine), include_boxes, t0, detect_id, prof, settings)
 
@@ -175,7 +182,9 @@ def answer_result(x: Extracted, svc: Services) -> dict:
         processing["llm"] = s.answer_llm_model or s.llm_text_model
     if routed.vision_used:
         processing["vision"] = s.llm_vision_model
-    if any(p["method"] == "ocr" for p in part["pages"]):
+    if routed.printed is not None:  # printed task: language routing, not the handwriting routing below
+        processing["printed"] = routed.printed
+    elif any(p["method"] == "ocr" for p in part["pages"]):
         processing["routing"] = {"lowLineConf": s.routing_low_line_conf, "printedMinConf": s.routing_printed_min_conf,
                                  "printedMaxLowShare": s.routing_printed_max_low_share,
                                  "handwrittenMaxConf": s.routing_handwritten_max_conf,

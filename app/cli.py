@@ -4,6 +4,7 @@
     uv run python -m app.cli analyze <file>     # extraction + ID detection (needs Ollama for the LLM step)
     uv run python -m app.cli download-models    # one-time OCR model download (needs internet)
     uv run python -m app.cli download-handwriting-model [--model ID]   # experimental handwriting model (~7.5 GB)
+    uv run python -m app.cli download-printed-model [--model ID] [--revision SHA]   # printed Arabic model (~10 GB)
     uv run python -m app.cli audit-ref <externalId>   # the externalIdHash to search the audit trail for
 """
 
@@ -28,6 +29,11 @@ def main(argv: list[str] | None = None) -> int:
     hw_p = sub.add_parser("download-handwriting-model",
                           help="download the handwriting model (HANDWRITING_MODEL) into the Hugging Face cache")
     hw_p.add_argument("--model", help="Hugging Face model id (default: HANDWRITING_MODEL)")
+    pr_p = sub.add_parser("download-printed-model",
+                          help="download the printed Arabic model (PRINTED_AR_MODEL at PRINTED_AR_REVISION) into the "
+                               "Hugging Face cache")
+    pr_p.add_argument("--model", help="Hugging Face model id (default: PRINTED_AR_MODEL)")
+    pr_p.add_argument("--revision", help="commit of the model repo (default: PRINTED_AR_REVISION)")
     ref_p = sub.add_parser("audit-ref", help="print the externalIdHash of a reference, to search the audit trail "
                                              "(uses RESULT_ENCRYPTION_KEY like the service)")
     ref_p.add_argument("external_id")
@@ -41,6 +47,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "download-handwriting-model":
         return download_handwriting_model(args.model or get_settings().handwriting_model)
+
+    if args.command == "download-printed-model":
+        s = get_settings()
+        return download_printed_model(args.model or s.printed_ar_model, args.revision or s.printed_ar_revision or None)
 
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")  # Arabic on Windows consoles
@@ -85,6 +95,20 @@ def download_handwriting_model(model: str) -> int:
     # this command only: the service keeps HF_HUB_OFFLINE=1 (app/privacy.py)
     path = snapshot_download(model, allow_patterns=["*.json", "*.jinja", "*.txt", "*.safetensors"])
     print(f"handwriting model ready: {path}")
+    return 0
+
+
+def download_printed_model(model: str, revision: str | None) -> int:
+    """One-time download (needs internet) into the Hugging Face cache, at the pinned revision: the vLLM server and the
+    transformers backend both load it offline from there."""
+    if Path(model).is_dir():
+        print(f"{model} is a local folder: nothing to download")
+        return 0
+    from huggingface_hub import snapshot_download
+
+    # weights, config, processor and tokenizer; not the example images
+    path = snapshot_download(model, revision=revision, allow_patterns=["*.json", "*.jinja", "*.txt", "*.safetensors"])
+    print(f"printed Arabic model ready: {path}")
     return 0
 
 

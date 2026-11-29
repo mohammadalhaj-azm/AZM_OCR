@@ -1,0 +1,81 @@
+# Printed Arabic OCR on the GPU: Nuqta-Arabic-OCR-4B served by vLLM, for POST /v1/printed/extract-and-answer.
+# Adds to docker-compose.yml + docker-compose.gpu.yml. scripts/make_env.py --gpu l4|t4 writes all of this into .env:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml:docker-compose.printed.yml
+#
+#   docker compose build
+#   docker compose --profile setup run --rm ollama-pull     # one-time: qwen3 models (needs internet)
+#   docker compose --profile setup run --rm printed-pull    # one-time: Nuqta at PRINTED_AR_REVISION, ~10 GB
+#                                                           # (service in docker-compose.gpu.yml)
+#   docker compose up -d                                    # the app waits until vllm-printed is healthy
+#   docker compose logs -f vllm-printed                     # first start: model load + "KV cache" line
+#
+# Why vLLM: it batches the Arabic pages of a document (and of jobs running at the same time) on the GPU, instead of
+# one page after another, and the model's weights stay in bf16/fp16 (no quantization: accuracy first).
+#
+# GPU MEMORY (estimates, NOT measured; check `nvidia-smi` and the "KV cache" line of the startup log):
+#   Nuqta weights ~9.5 GB in bf16/fp16 (4.75B parameters). VLLM_PRINTED_GPU_MEM is the share of the GPU's memory vLLM
+#   reserves at startup (weights + KV cache); it does not reserve compute. The rest is for Ollama (qwen3:8b ~5-8 GB
+#   with its context) and PaddleOCR (auto_growth).
+#   L4 24 GB (default):  bfloat16, 0.55 (~13 GB)
+#   T4 16 GB:            float16 (no bf16 on Turing), 0.72 (~11 GB), --enforce-eager; Ollama will not fit next to it
+#                        and runs (partly) on the CPU, or use a smaller text model (LLM_TEXT_MODEL=qwen3:4b).
+#
+# NOT VERIFIED (nothing here has run on a GPU yet):
+#   - vLLM ${VLLM_IMAGE_TAG} serving this checkpoint: a Qwen3.5-4B with two extra full-attention layers (34 layers);
+#     the model card says `vllm serve` works, but not with which vLLM version.
+#   - Qwen3.5's Gated-DeltaNet layers on a T4 (Turing, sm75) in float16. If vLLM fails there, use plan B: drop this
+#     file from COMPOSE_FILE and set PRINTED_AR_BACKEND=transformers, PRINTED_AR_DTYPE=float16 (the model then runs
+#     inside the app, one page at a time; docs/DEPLOY-EC2.md, section 12).
+
+services:
+  vllm-printed:
+    image: vllm/vllm-openai:${VLLM_IMAGE_TAG:-v0.32.0}
+    entrypoint: ["/bin/sh", "-c"]
+    # sh -c so that VLLM_PRINTED_EXTRA (e.g. --enforce-eager) can hold several flags. $$ = a literal $ for the shell.
+    command:
+      - >-
+        exec vllm serve "$$PRINTED_AR_MODEL" --revision "$$PRINTED_AR_REVISION" --served-model-name nuqta-4b
+        --host 0.0.0.0 --port 8000 --dtype "$$VLLM_PRINTED_DTYPE"
+        --gpu-memory-utilization "$$VLLM_PRINTED_GPU_MEM" --max-model-len "$$VLLM_PRINTED_MAX_LEN"
+        --max-num-seqs "$$VLLM_PRINTED_MAX_SEQS" --limit-mm-per-prompt '{"image": 1}' $$VLLM_PRINTED_EXTRA
+    environment:
+      PRINTED_AR_MODEL: ${PRINTED_AR_MODEL:-SalahALHaismawi/Nuqta-Arabic-OCR-4B}
+      PRINTED_AR_REVISION: ${PRINTED_AR_REVISION:-b143789983fd077b7a3da65115a554df72823bae}
+      VLLM_PRINTED_DTYPE: ${VLLM_PRINTED_DTYPE:-bfloat16}
+      VLLM_PRINTED_GPU_MEM: ${VLLM_PRINTED_GPU_MEM:-0.55}
+      # image (~2.4k tokens at 2.4 MP) + prompt + up to 8192 output tokens (PRINTED_AR_MAX_NEW_TOKENS)
+      VLLM_PRINTED_MAX_LEN: ${VLLM_PRINTED_MAX_LEN:-12288}
+      VLLM_PRINTED_MAX_SEQS: ${VLLM_PRINTED_MAX_SEQS:-8}
+      VLLM_PRINTED_EXTRA: ${VLLM_PRINTED_EXTRA:-}
+      HF_HOME: /opt/hf
+      HF_HUB_OFFLINE: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      VLLM_NO_USAGE_STATS: "1"
+      DO_NOT_TRACK: "1"
+    volumes:
+      - hf-models:/opt/hf
+    shm_size: 4gb
+    networks: [internal]  # no internet route at runtime
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 900s  # first start loads ~10 GB and compiles kernels
+    restart: unless-stopped
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  app:
+    environment:
+      PRINTED_AR_BACKEND: openai
+      PRINTED_AR_BASE_URL: http://vllm-printed:8000/v1
+      PRINTED_AR_SERVED_NAME: nuqta-4b
+    depends_on:
+      vllm-printed:
+        condition: service_healthy
