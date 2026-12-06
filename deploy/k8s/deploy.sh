@@ -1,21 +1,24 @@
 #!/bin/sh
-# Build, push and deploy to the cluster in kubectl's current context. Run from anywhere.
-#   sh deploy/k8s/deploy.sh <tag>          build + push + deploy
-#   SKIP_BUILD=1 sh deploy/k8s/deploy.sh <tag>   deploy an image that is already pushed
-# Needs: docker (logged in to the registry), kubectl, python3.
+# Deploy an image that GitHub Actions already built and pushed (.github/workflows/build.yml) to the cluster in
+# kubectl's current context. Run from anywhere.
+#   GHCR_USER=<github user> GHCR_TOKEN=<PAT with read:packages> sh deploy/k8s/deploy.sh <tag>
+# <tag> = the 7-character commit sha (or latest). GHCR_USER/GHCR_TOKEN are only needed the first time (they create
+# the pull secret ghcr-credentials) or to replace it. Needs kubectl.
 set -e
 cd "$(dirname "$0")/../.."
 TAG="${1:?usage: deploy.sh <tag>}"
-REGISTRY="${REGISTRY:-production-acr-registry-vpc.me-central-1.cr.aliyuncs.com}"
-IMAGE="${IMAGE:-$REGISTRY/azm-ocr/ocr-platform:$TAG}"
+IMAGE="${IMAGE:-ghcr.io/azm-tech/azm-ocr-platform:$TAG}"
 NS=azm-ocr
 
-if [ -z "$SKIP_BUILD" ]; then
-  docker build --platform linux/amd64 -t "$IMAGE" .
-  docker push "$IMAGE"
+# Pull secret for the private image (namespace azm-ocr itself already exists and is not touched).
+if [ -n "$GHCR_TOKEN" ]; then
+  kubectl -n "$NS" create secret docker-registry ghcr-credentials --docker-server=ghcr.io \
+    --docker-username="${GHCR_USER:?set GHCR_USER}" --docker-password="$GHCR_TOKEN" \
+    --dry-run=client -o yaml | kubectl apply -f -
+elif ! kubectl -n "$NS" get secret ghcr-credentials >/dev/null 2>&1; then
+  echo "Secret ghcr-credentials is missing: set GHCR_USER and GHCR_TOKEN (PAT with read:packages)" >&2
+  exit 1
 fi
-
-# Namespace azm-ocr and the registry pull secret acr-credentials already exist; neither is touched.
 
 # All settings and secrets: deploy/hosted.env -> Secret ocr-env (never committed as a manifest)
 kubectl -n "$NS" create secret generic ocr-env --from-env-file=deploy/hosted.env \

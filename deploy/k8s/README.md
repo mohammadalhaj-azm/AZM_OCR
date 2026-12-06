@@ -2,22 +2,25 @@
 
 Replaces `deploy/up.sh` (Docker Compose, for a VM). Namespace `azm-ocr` (shared with azm-ocr-api / layout / templates, which are not touched).
 
-1. The image is built by Alibaba ACR (no local Docker): in repository `azm-ocr/ocr-platform` create a build from this
-   git repo: Dockerfile `Dockerfile`, context = repo root, platform `linux/amd64`, internet access for the build
-   (Python packages and OCR models are downloaded into the image), tag e.g. `v1`.
-2. Deploy (only needs `kubectl` pointed at the cluster):
+Image: private `ghcr.io/azm-tech/azm-ocr-platform:<7-char commit sha>`, built by GitHub Actions
+(`.github/workflows/build.yml`) on every push to `main` (or run it by hand: Actions → build-image → Run workflow).
+
+1. **One-time:** after the first build, GitHub → org `Azm-Tech` → Packages → `azm-ocr-platform` → Package settings:
+   check visibility is **Private**. Create a pull token: a classic PAT with scope `read:packages` (authorize it for SSO
+   if the org requires it).
+2. **Deploy** (needs only `kubectl` pointed at the cluster):
 ```sh
-SKIP_BUILD=1 sh deploy/k8s/deploy.sh v1
+GHCR_USER=<github user> GHCR_TOKEN=<PAT> sh deploy/k8s/deploy.sh <sha>     # first time: creates ghcr-credentials
+sh deploy/k8s/deploy.sh <sha>                                               # later
 ```
-Without `SKIP_BUILD=1` the script builds and pushes locally instead (needs Docker logged in to the registry).
-Image: `$REGISTRY/azm-ocr/ocr-platform:<tag>` (override with `REGISTRY=` or `IMAGE=`).
+`<sha>` = `git rev-parse --short HEAD` of the commit that was built. Rollback: `kubectl -n azm-ocr rollout undo deploy/ocr-platform`.
 
 | File | What |
 |---|---|
 | `networkpolicy.yaml` | the namespace is deny-by-default: allows our pods to reach Postgres, the model servers, DNS |
 | `postgres.yaml` | PostgreSQL 17, StatefulSet + 20Gi PVC, Service `postgres` |
 | `app.yaml` | Deployment `ocr-platform` (2 replicas) + Service `ocr-platform:8000` |
-| `deploy.sh` | creates Secret `ocr-env` from `deploy/hosted.env`, applies, waits |
+| `deploy.sh` | creates Secrets `ghcr-credentials` and `ocr-env` (from `deploy/hosted.env`), applies, waits |
 
 Check: `kubectl -n azm-ocr port-forward svc/ocr-platform 8000:8000`, then `curl http://127.0.0.1:8000/health`.
 Update: `sh deploy/k8s/deploy.sh <new-tag>` (DB kept). Logs: `kubectl -n azm-ocr logs deploy/ocr-platform`.

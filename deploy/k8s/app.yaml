@@ -13,7 +13,7 @@ spec:
     metadata:
       labels: {app: ocr-platform}
     spec:
-      imagePullSecrets: [{name: acr-credentials}]
+      imagePullSecrets: [{name: ghcr-credentials}]
       securityContext: {runAsUser: 10001, runAsNonRoot: true}
       containers:
         - name: app
