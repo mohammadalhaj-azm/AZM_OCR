@@ -1,0 +1,52 @@
+# PostgreSQL for the job store. One replica; data on a PVC (cluster default StorageClass).
+# User/db/password match docker-compose.yml. The password comes from Secret ocr-env (POSTGRES_PASSWORD).
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: azm-ocr
+spec:
+  selector: {app: postgres}
+  ports: [{port: 5432, targetPort: 5432}]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  namespace: azm-ocr
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels: {app: postgres}
+  template:
+    metadata:
+      labels: {app: postgres}
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17
+          # No statement logging: queries carry (sealed) document data as parameters.
+          args: ["postgres", "-c", "log_statement=none", "-c", "log_min_error_statement=panic"]
+          env:
+            - {name: POSTGRES_USER, value: ocr}
+            - {name: POSTGRES_DB, value: ocr}
+            - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: ocr-env, key: POSTGRES_PASSWORD}}
+          ports: [{containerPort: 5432}]
+          readinessProbe:
+            exec: {command: ["pg_isready", "-U", "ocr", "-d", "ocr"]}
+            periodSeconds: 5
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/postgresql/data}
+          resources:
+            requests: {cpu: 250m, memory: 512Mi}
+            limits: {memory: 2Gi}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests: {storage: 20Gi}
