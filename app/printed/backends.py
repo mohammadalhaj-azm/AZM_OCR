@@ -12,6 +12,7 @@ PaddleOCR's instead (app/printed/crosscheck.py). Never logs prompts, images or m
 
 import base64
 import logging
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -34,6 +35,9 @@ PROMPTS = {
     "markdown": "Convert this document to Markdown: headings, paragraphs, lists and tables in reading order. Include "
                 "only the diacritics visible in the image.",
 }
+# A leading reasoning block, closed or cut off at max_tokens (unclosed: all of it is reasoning, none is text). Thinking
+# is switched off, but a server may still open the block; same rule as Azm-OCR's Nuqta profile (reader_profile.py).
+_THINK = re.compile(r"\A\s*<think>(?:.*?</think>|.*\Z)\s*", re.DOTALL)
 # The repo has processor_config.json (no preprocessor_config.json)
 REQUIRED_FILES = ("config.json", "processor_config.json", "tokenizer_config.json")
 
@@ -120,6 +124,7 @@ class OpenAIBackend:
             # explicit on every call: greedy, never the server's defaults
             "temperature": 0,
             "top_p": 1,
+            "top_k": 1,  # vLLM extension; as Azm-OCR calls the hosted Nuqta (greedy)
             "max_tokens": self.s.printed_ar_max_new_tokens,
             "chat_template_kwargs": {"enable_thinking": False},  # vLLM extension of the OpenAI API
         }
@@ -132,7 +137,7 @@ class OpenAIBackend:
             r.raise_for_status()
             data = r.json()
             choice = data["choices"][0]
-            text = choice["message"].get("content") or ""
+            text = _THINK.sub("", choice["message"].get("content") or "", count=1)
         except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as e:
             log.error("printed transcribe backend=openai failed error=%s", type(e).__name__)
             raise PrintedUnavailable(f"the printed Arabic model server failed ({type(e).__name__})") from e

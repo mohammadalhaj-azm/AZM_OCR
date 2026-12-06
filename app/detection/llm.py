@@ -172,8 +172,11 @@ class LlmClient:
         self.http = httpx.Client(base_url=settings.llm_base_url, timeout=settings.llm_timeout_s, transport=transport,
                                  headers=headers)
         vision_url = settings.llm_vision_base_url or settings.llm_base_url
-        self.http_vision = self.http if vision_url == settings.llm_base_url else httpx.Client(
-            base_url=vision_url, timeout=settings.llm_vision_timeout_s, transport=transport, headers=headers)
+        vision_key = settings.llm_vision_api_key or settings.llm_api_key
+        same = vision_url == settings.llm_base_url and vision_key == settings.llm_api_key
+        self.http_vision = self.http if same else httpx.Client(
+            base_url=vision_url, timeout=settings.llm_vision_timeout_s, transport=transport,
+            headers={"Authorization": f"Bearer {vision_key}"})
         self._models: tuple[float, set[str]] | None = None
         self.stats = CallStats()
         self._loaded: tuple[float, dict] | None = None

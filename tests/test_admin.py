@@ -496,3 +496,19 @@ def test_ocr_device_override_is_checked():
     assert validate_overrides(base, {"ocr_device": ""}) == {"ocr_device": ""}
     with pytest.raises(ConfigError, match="ocr_device must be"):
         validate_overrides(base, {"ocr_device": "cuda:0"})
+
+
+@pytest.mark.parametrize("environment,setting,secure", [
+    ("production", None, True), ("development", None, False),
+    ("production", False, False),  # plain HTTP inside an internal network (deploy/hosted.env)
+    ("development", True, True),
+])
+def test_session_cookie_secure_flag(tmp_path, environment, setting, secure):
+    from app.admin.auth import AdminAuth
+
+    users = tmp_path / "admins.yaml"
+    users.write_text(yaml.safe_dump({"admins": {"a": {"name": "A", "role": "admin",
+                                                       "password_scrypt": hash_password("x" * 12)}}}))
+    s = Settings(_env_file=None, environment=environment, admin_users_file=str(users),
+                 admin_session_secret="s" * 32, admin_cookie_secure=setting)
+    assert AdminAuth(s).cookie_kwargs()["secure"] is secure

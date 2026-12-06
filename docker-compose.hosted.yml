@@ -1,0 +1,22 @@
+# Overlay: the models are hosted inside the Azm network (text LLM, vision LLM, Nuqta, PaddleOCR layout service), so
+# no Ollama and no vLLM here. Every setting, key and secret is in deploy/hosted.env (committed on purpose). Start:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.hosted.yml --env-file deploy/hosted.env up -d --build
+#
+# (or ./deploy/up.sh). Needs Docker Compose 2.24.4 or later (!override). The app reaches the hosted servers through
+# the `edge` network (the `internal` network has no route out).
+services:
+  ollama:
+    profiles: [ollama]  # not started
+
+  app:
+    env_file: !override
+      - path: deploy/hosted.env
+        required: true
+    environment:
+      LLM_BASE_URL: ${LLM_BASE_URL:?set LLM_BASE_URL in deploy/hosted.env}
+    ports: !override
+      - "${APP_PORT:-8000}:8000"  # all interfaces: other systems in the internal network call the service
+    depends_on: !override
+      postgres:
+        condition: service_healthy

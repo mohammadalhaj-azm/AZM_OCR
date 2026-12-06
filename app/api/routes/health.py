@@ -6,7 +6,7 @@ from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
 from app import __version__
-from app.ocr.engine import OcrEngine
+from app.ocr import ocr_ready
 
 router = APIRouter()
 metrics_router = APIRouter()  # included only with METRICS_ENABLED
@@ -24,7 +24,7 @@ def llm_status(request: Request) -> dict:
 def health(request: Request):
     state = request.app.state
     llm = llm_status(request)
-    ocr_ok = OcrEngine(state.settings).models_present()
+    ocr_ok = ocr_ready(state.settings)
     ok = llm["textModel"] and ocr_ok
     body = {
         "status": "ok" if ok else "degraded",
@@ -49,7 +49,7 @@ def health_ready(request: Request):
     state = request.app.state
     worker = getattr(state, "worker", None)
     dispatcher = getattr(state, "dispatcher", None)
-    ocr_ok = OcrEngine(state.settings).models_present()
+    ocr_ok = ocr_ready(state.settings)
     worker_ok = worker is not None and worker.alive()
     db_ok = state.store.ping()
     ok = ocr_ok and worker_ok and db_ok
@@ -71,7 +71,7 @@ def prometheus_metrics(request: Request):
     state = request.app.state
     db_ok = state.store.ping()
     worker = getattr(state, "worker", None)
-    up = {"store": db_ok, "ocr_models": OcrEngine(state.settings).models_present(),
+    up = {"store": db_ok, "ocr_models": ocr_ready(state.settings),
           "worker": worker is not None and worker.alive(), "llm": llm_status(request)["textModel"]}
     body = state.metrics.render(state.store.counts() if db_ok else {}, state.store.ages() if db_ok else None,
                                 state.store.count_pending_webhooks() if db_ok else None, up)

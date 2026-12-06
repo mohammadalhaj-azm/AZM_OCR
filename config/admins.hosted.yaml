@@ -1,0 +1,7 @@
+# Admin dashboard users for the hosted deployment (ADMIN_USERS_FILE in deploy/hosted.env). scrypt hashes only;
+# the password is in deploy/README.md. New hash: python scripts/admin_user.py hash
+admins:
+  admin:
+    name: "Administrator"
+    role: admin
+    password_scrypt: "scrypt$16384$8$1$uUQx9foD6RiQ214YorEnEg==$9cqyHm4JTVTmsoIP9dStCvRny+9Q0VHmel73SifwlvQ="

@@ -27,7 +27,7 @@ from app.admin.system import ResourceSampler
 from app.api.clients import ClientRegistry
 from app.api.store import JobStore
 from app.config import Settings
-from app.ocr.engine import OcrEngine
+from app.ocr import ocr_ready
 
 log = logging.getLogger("app.admin")
 STATIC = Path(__file__).with_name("static")
@@ -92,7 +92,7 @@ class AdminRuntime:
         llm = getattr(services, "llm", None)
         # the model list is cached: one request to the LLM server per LLM_CHECK_S, not per sample
         models = llm.available_models(max_age_s=LLM_CHECK_S) if llm is not None else set()
-        return {"store": self.jobs.ping(), "ocrModels": OcrEngine(self.s).models_present(),
+        return {"store": self.jobs.ping(), "ocrModels": ocr_ready(self.s),
                 "worker": bool(worker and worker.alive()), "llmReachable": bool(models),
                 "llm": self.s.llm_text_model in models, "vision": self.s.llm_vision_model in models}
 

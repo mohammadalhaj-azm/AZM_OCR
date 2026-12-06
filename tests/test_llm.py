@@ -127,6 +127,31 @@ def test_separate_vision_server(monkeypatch):
     assert posts == [("text-gpu", "/v1/chat/completions"), ("vision-gpu", "/v1/chat/completions")]
 
 
+def test_vision_server_with_its_own_key():
+    """Hosted setup: text and vision on different servers with different keys; each gets only its own key."""
+    auth = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        auth.append((request.url.host, request.headers.get("authorization")))
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(GOOD)}}]})
+
+    s = Settings(_env_file=None, llm_base_url="http://text-gpu:8000/v1", llm_api_key="text-key",
+                 llm_vision_base_url="http://vision-gpu:8000/v1", llm_vision_api_key="vision-key",
+                 llm_vision_model="Qwen/Qwen3-VL-8B-Instruct")
+    llm = LlmClient(s, transport=httpx.MockTransport(handler))
+    llm.classify_text("x")
+    llm.classify_image(np.full((50, 50, 3), 255, np.uint8))
+    assert auth == [("text-gpu", "Bearer text-key"), ("vision-gpu", "Bearer vision-key")]
+
+
+def test_vision_key_defaults_to_the_text_key():
+    s = Settings(_env_file=None, llm_api_key="k", llm_vision_base_url="http://vision:8000/v1")
+    llm = LlmClient(s, transport=httpx.MockTransport(lambda r: httpx.Response(200)))
+    assert llm.http_vision.headers["authorization"] == "Bearer k"
+    same = LlmClient(Settings(_env_file=None, llm_api_key="k", llm_vision_api_key="k"))
+    assert same.http_vision is same.http  # same server and key: one client
+
+
 def test_document_text_never_logged(caplog):
     caplog.set_level(logging.DEBUG)
     llm, _ = client_with([json.dumps(GOOD)])

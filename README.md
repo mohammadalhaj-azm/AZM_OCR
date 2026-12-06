@@ -1076,6 +1076,44 @@ LLM_VISION_TIMEOUT_S=60
 - **Check after switching:** `GET /health` should report `textModel: true`, and the live tests should pass
   (`uv run pytest tests/test_live_llm.py`).
 
+## Using the models hosted in the Azm network
+
+The infra team hosts the models inside the Azm network (the same servers Azm-OCR uses), so the service can use them
+instead of its own Ollama / vLLM / PaddleOCR. They are reachable only from inside that network.
+
+**Ready-made deployment:** [`deploy/README.md`](deploy/README.md). `deploy/hosted.env` holds every setting and secret
+(committed on purpose: internal repository), so `sh deploy/up.sh` is the whole deployment. The steps below are only
+needed to build such a configuration from scratch.
+
+| Part of this service | Hosted server | Settings |
+|---|---|---|
+| Text LLM (correction, answers, ID detection) | qwen 35B-A3B, vLLM, `http://azm-llm.internal:8000/v1` | `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_TEXT_MODEL` |
+| Vision LLM (page routing, ID vision) | `Qwen/Qwen3-VL-8B-Instruct`, vLLM, `http://10.1.45.145:8000/v1` | `LLM_VISION_BASE_URL`, `LLM_VISION_API_KEY`, `LLM_VISION_MODEL` |
+| Printed Arabic (Nuqta) | `SalahALHaismawi/Nuqta-Arabic-OCR-4B`, vLLM, `http://10.1.45.150:8000/v1` | `PRINTED_AR_*` |
+| PaddleOCR (PP-OCRv5) | Azm-OCR layout service, `http://10.1.45.151:8081`, no key | `OCR_BACKEND=remote`, `OCR_REMOTE_URL` |
+
+```bash
+python3 scripts/make_env.py --hosted     # writes .env with these URLs; then fill in the three keys by hand
+uv run python scripts/smoke_hosted.py    # from inside the network: served model ids, one call to each server
+docker compose up -d --build             # COMPOSE_FILE in .env adds docker-compose.hosted.yml (no Ollama)
+```
+- **Keys** go in `.env` only (git-ignored), never in a committed file. The dashboard shows them masked.
+- **Text model id:** `LLM_TEXT_MODEL` must be exactly the id the server lists at `/v1/models` (the smoke script
+  prints it). Thinking is switched off with `LLM_EXTRA_BODY={"chat_template_kwargs": {"enable_thinking": false}}`;
+  the smoke script shows whether a reasoning block still comes back.
+- **Nuqta:** called as Azm-OCR calls it (greedy, `top_k` 1, thinking off, pages at most 2.4 MP, a leading `<think>`
+  block removed). Its server's context is 8192 tokens for image, prompt and output together, so
+  `PRINTED_AR_MAX_NEW_TOKENS=3000`. Do not use `docker-compose.printed.yml` (it starts our own vLLM).
+- **Remote PaddleOCR differs from local:** `/recognize` returns the higher-scoring of the Arabic and English readings
+  of a line, so a line holding both Arabic and Latin text keeps only one script (the local engine combines both,
+  `app/ocr/merge.py`); every line is one HTTP call and the service runs one prediction at a time; its detector is
+  `PP-OCRv5_server_det` (local default: mobile). Measure on your documents before relying on it
+  (`OCR_BACKEND=local` vs `remote`).
+- **Not used:** the hosted PaddleOCR-VL (`10.1.45.144`) returns text only, no boxes or confidences, which the routing
+  and the cross-check need. The handwriting model is not hosted: keep `HANDWRITING_ENABLED=false`.
+- **Not verified yet:** none of this was run against the real servers (they are not reachable from the development
+  machine); the code is tested with fakes only.
+
 ## Upgrading OCR to PaddleOCR-VL
 
 [PaddleOCR-VL](https://huggingface.co/PaddlePaddle/PaddleOCR-VL) (Apache-2.0, about 0.9B parameters) is a document VLM.

@@ -25,6 +25,7 @@ from app.detection.detector import IdDetection, IdDetector
 from app.detection.llm import LlmClient
 from app.extractors import extract
 from app.normalize import clean_text, detect_languages, normalize_for_match
+from app.ocr import make_ocr
 from app.ocr.engine import OcrPool
 from app.printed import PRINTED_TASK, extract_printed
 from app.profiles import DEFAULT_PROFILE, Profile, withhold
@@ -34,7 +35,7 @@ from app.schemas import ExtractionResult
 @dataclass
 class Services:
     settings: Settings
-    engine: OcrPool
+    engine: OcrPool  # or RemoteOcrEngine (OCR_BACKEND=remote): same interface
     llm: LlmClient
     detector: IdDetector
     _detectors: dict = field(default_factory=dict, repr=False)  # IdDetector per profile rules/LLM setup
@@ -46,7 +47,7 @@ class Services:
     @classmethod
     def create(cls, settings: Settings) -> "Services":
         llm = LlmClient(settings)
-        return cls(settings, OcrPool(settings), llm, IdDetector(settings, llm))
+        return cls(settings, make_ocr(settings), llm, IdDetector(settings, llm))
 
     def report_fallbacks(self, fn: Callable[[str], None]) -> None:
         """Call `fn("llm" | "vision")` whenever ID detection goes on without a model (all profiles)."""

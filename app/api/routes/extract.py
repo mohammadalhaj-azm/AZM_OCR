@@ -16,6 +16,7 @@ from app.api.models import ExtractResult
 from app.api.store import AuditEvent, JobStore
 from app.config import Settings
 from app.extractors.filetype import FileRejected
+from app.ocr.remote import OcrUnavailable
 
 log = logging.getLogger("app.api")
 router = APIRouter()
@@ -76,6 +77,9 @@ async def extract_text(request: Request, file: UploadFile = File(...),
             if e.code == "too_many_pages":
                 msg += "; use POST /v1/documents for large documents"
             raise ApiError(REJECT_STATUS.get(e.code, 400), e.code, msg) from None
+        except OcrUnavailable as e:  # OCR_BACKEND=remote; its message never contains document content
+            log.error("extract failed error=%s client=%s req=%s", e.code, client.id, request.state.request_id)
+            raise ApiError(503, e.code, str(e)) from None
         except Exception as e:  # noqa: BLE001 - never leak details (they may contain document content)
             log.error("extract failed error=%s client=%s req=%s", type(e).__name__, client.id,
                       request.state.request_id)

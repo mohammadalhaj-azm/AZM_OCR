@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 from app.admin.store import percentiles
 from app.config import Settings
-from app.ocr.engine import OcrEngine
+from app.ocr import ocr_ready
 
 EVAL_KEYS = ("documents", "labeled", "errors", "binary", "docType", "confusionMatrix", "ocrMsPerPage",
              "totalMsPerDocument", "settings")
@@ -32,7 +32,7 @@ def ocr_status(settings: Settings, services) -> dict:
     return {"models": {"detection": settings.ocr_det_model, "recognitionAr": settings.ocr_rec_model_ar,
                        "recognitionEn": settings.ocr_rec_model_en or None},
             "languages": ["ar"] + (["en"] if settings.ocr_rec_model_en else []),
-            "modelsPresent": OcrEngine(settings).models_present(), "pool": pool,
+            "backend": settings.ocr_backend, "modelsPresent": ocr_ready(settings), "pool": pool,
             "dpi": settings.ocr_dpi, "preprocess": settings.ocr_preprocess, "minScore": settings.ocr_min_score,
             "warmup": settings.ocr_warmup}
 

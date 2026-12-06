@@ -29,8 +29,8 @@ from app.detection.rules import MANAGED_PREFIX, load_rules_text, managed_rules, 
 
 log = logging.getLogger("app.admin")
 SETTINGS, REGISTRY, RULES = "settings", "registry", "rules:"
-SECRETS = {"llm_api_key", "api_keys", "database_url", "result_encryption_key", "webhook_secret",
-           "admin_session_secret"}
+SECRETS = {"llm_api_key", "llm_vision_api_key", "printed_ar_api_key", "handwriting_api_key", "api_keys",
+           "database_url", "result_encryption_key", "webhook_secret", "admin_session_secret"}
 
 # key: (group, mode, min, max). mode: live (applied at once) or restart. Every other setting is read-only here.
 G_OCR, G_MODELS, G_DETECT, G_LIMITS, G_RETENTION, G_WEBHOOKS, G_MONITOR, G_SERVICE = (
@@ -83,6 +83,7 @@ EDITABLE: dict[str, tuple[str, str, float | None, float | None]] = {
 }
 GROUP_OF_LOCKED = {
     "llm_base_url": G_MODELS, "llm_api_key": G_MODELS, "llm_vision_base_url": G_MODELS,
+    "llm_vision_api_key": G_MODELS, "ocr_backend": G_OCR, "ocr_remote_url": G_OCR,
     "ocr_det_limit_type": G_OCR, "ocr_allow_download": G_OCR, "max_upload_mb": G_LIMITS, "upload_dir": G_LIMITS,
     "webhook_secret": G_WEBHOOKS, "webhook_allowed_hosts": G_WEBHOOKS, "metrics_enabled": G_MONITOR,
     "eval_out_dir": G_MONITOR, "admin_users_file": G_MONITOR, "admin_session_secret": G_MONITOR,

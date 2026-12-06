@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     llm_text_model: str = "qwen3:8b"
     llm_vision_model: str = "qwen3-vl:8b-instruct"
     llm_vision_base_url: str = ""  # empty = same server as llm_base_url (vLLM serves one model per server)
+    llm_vision_api_key: str = ""  # empty = llm_api_key (a separate vision server may have its own key)
     llm_timeout_s: float = 180.0
     llm_vision_timeout_s: float = 300.0  # CPU vision is slow, and slower still when RAM is tight
     llm_enabled: bool = True
@@ -65,6 +66,18 @@ class Settings(BaseSettings):
     max_pages: int = 100  # PDF pages / TIFF frames / DOCX images
     min_text_chars_per_page: int = 30  # below this (non-space chars), a PDF page is rendered and OCR'd
     ocr_dpi: int = 300
+
+    # OCR backend. local: PaddleOCR in this process (settings below). remote: a hosted layout service (Azm-OCR's
+    # services/layout: POST /analyze -> line boxes from PP-OCRv5_server_det, POST /recognize -> {text, score} of one
+    # line crop from the Arabic and English PP-OCRv5 recognizers, the higher score wins). Remote differs from local:
+    # a line with Arabic AND Latin text keeps only one script (local combines both, app/ocr/merge.py), and every line
+    # is one HTTP call. OCR_MIN_SCORE and OCR_MAX_SIDE apply to both.
+    ocr_backend: Literal["local", "remote"] = "local"
+    ocr_remote_url: str = ""  # e.g. http://layout-host:8081 (no /v1)
+    ocr_remote_timeout_s: float = 60.0  # per call
+    ocr_remote_retries: int = 2  # /analyze only, on HTTP 5xx / connection failures (never on timeouts)
+    ocr_remote_concurrency: int = 8  # line crops in flight to /recognize at once (all pages of the process)
+    # (OCR_ENGINES = pages OCR'd at once also applies to remote)
 
     # OCR (PaddleOCR PP-OCRv5). Detection runs once; both recognizers read every box.
     ocr_det_model: str = "PP-OCRv5_mobile_det"  # "PP-OCRv5_server_det" is ~14x slower on CPU
@@ -172,7 +185,9 @@ class Settings(BaseSettings):
     # false cross-check flags) and did not improve the answers (measured 2026-11-29).
     printed_ar_prompt_mode: Literal["as-written", "bare", "markdown"] = "as-written"
     printed_ar_max_pixels: int = 2_400_000  # the model's training size: pages are resized to about this (card)
-    printed_ar_max_new_tokens: int = 8192  # per page (the card's value)
+    # per page (the card's value). The hosted Azm Nuqta server has an 8192-token context for image + prompt + output
+    # in total: use 3000 there (as Azm-OCR does), or requests fail with a context-length error.
+    printed_ar_max_new_tokens: int = 8192
     printed_ar_concurrency: int = 8  # Arabic pages of one job read at once (openai; transformers reads one at a time)
     printed_ar_warmup: bool = False  # transformers backend: load the model at startup instead of on the first page
     # Arabic page and the model can't be used: paddle = PaddleOCR's reading, flagged (warning printed_ar_unavailable
@@ -247,6 +262,9 @@ class Settings(BaseSettings):
     admin_users_file: str = ""  # YAML with admin users and scrypt password hashes (scripts/admin_user.py)
     admin_session_secret: str = ""  # signs the session cookie; empty (development only) = random per process
     admin_session_hours: float = 8.0
+    # Session cookie only over HTTPS. Empty = true in production. false: the dashboard is served over plain HTTP (an
+    # internal network without TLS); browsers drop a secure cookie there and the login never sticks.
+    admin_cookie_secure: bool | None = None
     sample_interval_s: float = 2.0  # resource sampling (CPU, RAM, GPU, ...) for the live view
     sample_persist_s: float = 10.0  # every this often a sample is stored (history, other replicas)
     sample_retention_h: int = 24

@@ -224,7 +224,9 @@ class AdminAuth:
 
     def cookie_kwargs(self) -> dict:
         return {"key": COOKIE, "httponly": True, "samesite": "strict", "path": "/admin",
-                "secure": self.s.environment == "production", "max_age": int(self.s.admin_session_hours * 3600)}
+                "secure": self.s.environment == "production" if self.s.admin_cookie_secure is None
+                else self.s.admin_cookie_secure,
+                "max_age": int(self.s.admin_session_hours * 3600)}
 
 
 @lru_cache(maxsize=1)

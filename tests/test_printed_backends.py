@@ -44,12 +44,27 @@ def test_openai_request_is_greedy_without_thinking_and_lossless():
     assert out.text == "نص" and out.finish_reason == "length" and out.tokens == 8192
     assert seen["model"] == "nuqta-4b" and seen["temperature"] == 0 and seen["max_tokens"] == 8192
     assert seen["chat_template_kwargs"] == {"enable_thinking": False}
+    assert seen["top_p"] == 1 and seen["top_k"] == 1  # as Azm-OCR calls the hosted Nuqta
     image, prompt = seen["messages"][0]["content"]
     assert prompt == {"type": "text", "text": PROMPTS["as-written"]}
     url = image["image_url"]["url"]
     assert url.startswith("data:image/png;base64,")
     decoded = cv2.imdecode(np.frombuffer(base64.b64decode(url.split(",", 1)[1]), np.uint8), cv2.IMREAD_COLOR)
     assert np.array_equal(decoded, img)  # PNG: not a pixel changed
+
+
+@pytest.mark.parametrize("content,expected", [
+    ("<think>\n\n</think>\n\nنص", "نص"),  # empty block the template may still open
+    ("<think>reasoning about the page</think>نص", "نص"),
+    ("<think>cut off at max_tokens", ""),  # unclosed: all of it is reasoning
+    ("نص <think>x</think>", "نص <think>x</think>"),  # only a LEADING block is removed
+])
+def test_openai_strips_a_leading_think_block(content, expected):
+    def handler(request):
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}, "finish_reason": "stop"}]})
+
+    assert OpenAIBackend(S, transport=httpx.MockTransport(handler)).transcribe(
+        np.full((40, 60, 3), 255, np.uint8)).text == expected
 
 
 def test_openai_failures_are_unavailable_without_content():

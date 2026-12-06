@@ -61,7 +61,8 @@ def main(argv: list[str] | None = None) -> int:
         apply_offline_env()
 
     from app.extractors import FileRejected, extract
-    from app.ocr.engine import OcrEngine, OcrPool
+    from app.ocr import make_ocr
+    from app.ocr.engine import OcrEngine
 
     settings = get_settings()
     if args.command == "download-models":
@@ -75,7 +76,7 @@ def main(argv: list[str] | None = None) -> int:
 
             out = analyze(args.file.read_bytes(), args.file.name, Services.create(settings), include_boxes=args.boxes)
         else:
-            result = extract(args.file.read_bytes(), settings, OcrPool(settings))
+            result = extract(args.file.read_bytes(), settings, make_ocr(settings))
             out = {"file": {"name": args.file.name, "mimeType": result.mime_type, "pages": len(result.pages)},
                    **result.to_json_dict(include_lines=args.boxes)}
     except FileRejected as e:
