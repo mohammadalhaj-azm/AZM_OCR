@@ -8,9 +8,11 @@ set -e
 cd "$(dirname "$0")/../.."
 TAG="${1:?usage: deploy.sh <tag>}"
 IMAGE="${IMAGE:-ghcr.io/azm-tech/azm-ocr-platform:$TAG}"
-NS=azm-ocr
+NS=azm-ocr-platform
 
-# Pull secret for the private image (namespace azm-ocr itself already exists and is not touched).
+kubectl apply -f deploy/k8s/namespace.yaml
+
+# Pull secret for the private image
 if [ -n "$GHCR_TOKEN" ]; then
   kubectl -n "$NS" create secret docker-registry ghcr-credentials --docker-server=ghcr.io \
     --docker-username="${GHCR_USER:?set GHCR_USER}" --docker-password="$GHCR_TOKEN" \
@@ -24,7 +26,7 @@ fi
 kubectl -n "$NS" create secret generic ocr-env --from-env-file=deploy/hosted.env \
   --dry-run=client -o yaml | kubectl apply -f -
 
-kubectl apply -f deploy/k8s/networkpolicy.yaml -f deploy/k8s/postgres.yaml
+kubectl apply -f deploy/k8s/postgres.yaml
 kubectl -n "$NS" rollout status statefulset/postgres --timeout=300s
 sed "s|__IMAGE__|$IMAGE|" deploy/k8s/app.yaml | kubectl apply -f -
 kubectl -n "$NS" rollout status deployment/ocr-platform --timeout=600s

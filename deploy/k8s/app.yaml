@@ -4,7 +4,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: ocr-platform
-  namespace: azm-ocr
+  namespace: azm-ocr-platform
 spec:
   replicas: 2
   selector:
@@ -54,7 +54,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: ocr-platform
-  namespace: azm-ocr
+  namespace: azm-ocr-platform
 spec:
   selector: {app: ocr-platform}
   ports: [{port: 8000, targetPort: 8000}]
