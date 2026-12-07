@@ -1,0 +1,230 @@
+name: Build and Push Docker Image
+
+# Build production Docker image and push to Alibaba ACR.
+# Tags with semantic version, commit SHA, and latest.
+# VPC image reference is derived automatically for K8s deployments.
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        required: true
+        default: production
+        type: choice
+        options:
+          - production
+          - dev
+      version:
+        description: "Semantic version (e.g. 1.0.4). Leave empty to auto-increment patch from latest git tag."
+        required: false
+        type: string
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "**.md"
+      - "k8s/**"
+      - "argocd/**"
+      - docs/**
+
+env:
+  # Alibaba ACR Configuration
+  ACR_REGISTRY: ${{ secrets.ALIBABA_ACR_REGISTRY }}
+  ACR_NAMESPACE: ${{ secrets.ALIBABA_ACR_NAMESPACE }}
+  IMAGE_NAME: ${{ vars.IMAGE_NAME }}
+  APP_NAMESPACE: ${{ vars.APP_NAMESPACE }}
+  ACR_INSTANCE_ID: ${{ secrets.ACR_INSTANCE_ID }}
+
+jobs:
+  build-and-push:
+    name: Build and Push Image
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      public_image: ${{ steps.tags.outputs.public_image }}
+      vpc_image: ${{ steps.tags.outputs.vpc_image }}
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Determine version
+        id: version
+        run: |
+          if [ -n "${{ inputs.version }}" ]; then
+            VERSION="${{ inputs.version }}"
+          else
+            LATEST_TAG=$(git tag -l 'v*' --sort=-v:refname | head -n1)
+            if [ -z "$LATEST_TAG" ]; then
+              VERSION="1.0.0"
+            else
+              CURRENT="${LATEST_TAG#v}"
+              MAJOR=$(echo "$CURRENT" | cut -d. -f1)
+              MINOR=$(echo "$CURRENT" | cut -d. -f2)
+              PATCH=$(echo "$CURRENT" | cut -d. -f3)
+              PATCH=$((PATCH + 1))
+              VERSION="${MAJOR}.${MINOR}.${PATCH}"
+            fi
+          fi
+          echo "version=${VERSION}" >> $GITHUB_OUTPUT
+          echo "Resolved version: v${VERSION}"
+
+      - name: Derive VPC registry endpoint
+        id: vpc
+        run: |
+          VPC_REGISTRY="${{ env.ACR_REGISTRY }}"
+          VPC_REGISTRY="${VPC_REGISTRY/registry./registry-vpc.}"
+          echo "registry=${VPC_REGISTRY}" >> $GITHUB_OUTPUT
+          echo "Public: ${{ env.ACR_REGISTRY }}"
+          echo "VPC:    ${VPC_REGISTRY}"
+
+      - name: Generate image tags
+        id: tags
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          SHORT_SHA=$(echo "${{ github.sha }}" | cut -c1-7)
+
+          PUBLIC_BASE="${{ env.ACR_REGISTRY }}/${{ env.ACR_NAMESPACE }}/${{ env.IMAGE_NAME }}"
+          VPC_BASE="${{ steps.vpc.outputs.registry }}/${{ env.ACR_NAMESPACE }}/${{ env.IMAGE_NAME }}"
+
+          # Tags pushed to the public endpoint (VPC shares the same backend)
+          PUBLIC_TAGS="${PUBLIC_BASE}:v${VERSION}"
+          PUBLIC_TAGS="${PUBLIC_TAGS},${PUBLIC_BASE}:${SHORT_SHA}"
+          PUBLIC_TAGS="${PUBLIC_TAGS},${PUBLIC_BASE}:latest"
+
+          echo "public_tags=${PUBLIC_TAGS}" >> $GITHUB_OUTPUT
+          echo "public_image=${PUBLIC_BASE}:v${VERSION}" >> $GITHUB_OUTPUT
+          echo "vpc_image=${VPC_BASE}:v${VERSION}" >> $GITHUB_OUTPUT
+
+          echo "Tags to push:"
+          echo "  ${PUBLIC_BASE}:v${VERSION}"
+          echo "  ${PUBLIC_BASE}:${SHORT_SHA}"
+          echo "  ${PUBLIC_BASE}:latest"
+          echo ""
+          echo "VPC reference: ${VPC_BASE}:v${VERSION}"
+
+      - name: Install Alibaba Cloud CLI
+        run: |
+          wget -q https://aliyuncli.alicdn.com/aliyun-cli-linux-latest-amd64.tgz
+          tar -xzf aliyun-cli-linux-latest-amd64.tgz
+          sudo mv aliyun /usr/local/bin/
+          aliyun version
+
+      - name: Configure Alibaba Cloud CLI
+        env:
+          ALIBABA_ACCESS_KEY_ID: ${{ secrets.ALIBABA_ACCESS_KEY_ID }}
+          ALIBABA_ACCESS_KEY_SECRET: ${{ secrets.ALIBABA_ACCESS_KEY_SECRET }}
+          ALIBABA_REGION: ${{ secrets.ALIBABA_REGION || 'me-central-1' }}
+        run: |
+          aliyun configure set \
+            --profile default \
+            --mode AK \
+            --region ${ALIBABA_REGION} \
+            --access-key-id ${ALIBABA_ACCESS_KEY_ID} \
+            --access-key-secret ${ALIBABA_ACCESS_KEY_SECRET}
+
+      - name: Get ACR Authorization Token
+        id: acr-token
+        run: |
+          response=$(aliyun cr GetAuthorizationToken --InstanceId ${{ env.ACR_INSTANCE_ID }})
+          auth_token=$(echo "$response" | jq -r '.AuthorizationToken')
+          temp_username=$(echo "$response" | jq -r '.TempUsername')
+          echo "::add-mask::$auth_token"
+          echo "auth_token=$auth_token" >> $GITHUB_OUTPUT
+          echo "temp_username=$temp_username" >> $GITHUB_OUTPUT
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to Alibaba ACR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.ACR_REGISTRY }}
+          username: ${{ steps.acr-token.outputs.temp_username }}
+          password: ${{ steps.acr-token.outputs.auth_token }}
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: ./Dockerfile
+          push: true
+          tags: ${{ steps.tags.outputs.public_tags }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          build-args: |
+            APP_ENV=${{inputs.environment}}
+          platforms: linux/amd64
+
+      - name: Create git tag
+        run: |
+          git tag "v${{ steps.version.outputs.version }}"
+          git push origin "v${{ steps.version.outputs.version }}"
+
+      - name: Update K8s manifests with new image
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          echo "Updating k8s/core/ manifests to ${{ env.IMAGE_NAME }}:v${VERSION}"
+          find k8s/core -name '*.yaml' -o -name '*.yml' | xargs \
+            sed -i "s|${{ env.IMAGE_NAME }}:v[0-9]\+\.[0-9]\+\.[0-9]\+|${{ env.IMAGE_NAME }}:v${VERSION}|g"
+
+          if git diff --quiet k8s/core/; then
+            echo "No manifest changes detected, skipping commit."
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git pull
+            git add k8s/core/
+            git commit -m "chore: update k8s/core manifests to v${{ steps.version.outputs.version }} [skip ci]"
+            git push origin ${{ github.ref_name || 'main'}}
+          fi
+
+      - name: Build summary
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          PUBLIC_IMAGE: ${{ steps.tags.outputs.public_image }}
+          VPC_IMAGE: ${{ steps.tags.outputs.vpc_image }}
+        run: |
+          echo "### Build Complete" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Detail | Value |" >> $GITHUB_STEP_SUMMARY
+          echo "|--------|-------|" >> $GITHUB_STEP_SUMMARY
+          echo "| Version | v${VERSION} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Public image | \`${PUBLIC_IMAGE}\` |" >> $GITHUB_STEP_SUMMARY
+          echo "| VPC image | \`${VPC_IMAGE}\` |" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "The VPC image reference uses the same tag — ACR serves both endpoints from the same backend." >> $GITHUB_STEP_SUMMARY
+
+  notify:
+    name: Notify Build Status
+    runs-on: ubuntu-latest
+    needs: [build-and-push]
+    if: always()
+    steps:
+      - name: Build Success
+        if: needs.build-and-push.result == 'success'
+        env:
+          VERSION: ${{ needs.build-and-push.outputs.version }}
+          PUBLIC_IMAGE: ${{ needs.build-and-push.outputs.public_image }}
+          VPC_IMAGE: ${{ needs.build-and-push.outputs.vpc_image }}
+        run: |
+          echo "Docker image built and pushed successfully!"
+          echo ""
+          echo "Version:      v${VERSION}"
+          echo "Public image: ${PUBLIC_IMAGE}"
+          echo "VPC image:    ${VPC_IMAGE}"
+          echo "Function response: $(echo $FUNCTION_RESPONSE | jq)"
+          echo ""
+          echo "To deploy to K8s (use VPC image from within the cluster):"
+          echo "  kubectl set image deployment/${{env.IMAGE_NAME}} ${{env.IMAGE_NAME}}=${VPC_IMAGE} -n ${{env.APP_NAMESPACE}}"
+
+      - name: Build Failed
+        if: needs.build-and-push.result == 'failure'
+        run: |
+          echo "Build or push failed! Check the workflow logs for details."
+          exit 1

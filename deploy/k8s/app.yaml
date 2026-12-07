@@ -42,9 +42,9 @@ spec:
             periodSeconds: 20
           volumeMounts:
             - {name: tmp, mountPath: /tmp}
-          # STARTING VALUES, not measured: README says ~0.4 GB per OCR engine (OCR_ENGINES=2). Tune with `kubectl top`.
+          # STARTING VALUES, not measured. CPU request is small on purpose: the nodes were 80-97% requested; no CPU limit, so pods can burst. README says ~0.4 GB per OCR engine (OCR_ENGINES=2). Tune with `kubectl top`.
           resources:
-            requests: {cpu: "1", memory: 2Gi}
+            requests: {cpu: 250m, memory: 2Gi}
             limits: {memory: 4Gi}
       volumes:
         - name: tmp
