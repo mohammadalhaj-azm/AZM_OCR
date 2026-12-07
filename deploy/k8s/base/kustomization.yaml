@@ -4,3 +4,4 @@ resources:
   - deployments/app.yaml
   - services/app.yaml
   - statefulsets/postgres.yaml
+  - ingress/app.yaml
