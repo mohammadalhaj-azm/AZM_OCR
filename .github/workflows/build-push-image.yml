@@ -169,18 +169,19 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          echo "Updating k8s/core/ manifests to ${{ env.IMAGE_NAME }}:v${VERSION}"
-          find k8s/core -name '*.yaml' -o -name '*.yml' | xargs \
-            sed -i "s|${{ env.IMAGE_NAME }}:v[0-9]\+\.[0-9]\+\.[0-9]\+|${{ env.IMAGE_NAME }}:v${VERSION}|g"
+          KUSTOMIZE_DIR="k8s/overlays/dev"
+          echo "Updating ${KUSTOMIZE_DIR}/kustomization.yaml to ${{ env.IMAGE_NAME }}:v${VERSION}"
+          yq -i "(.images[] | select(.name == \"${{ env.IMAGE_NAME }}\") | .newTag) = \"v${VERSION}\"" \
+            "${KUSTOMIZE_DIR}/kustomization.yaml"
 
-          if git diff --quiet k8s/core/; then
+          if git diff --quiet "${KUSTOMIZE_DIR}/kustomization.yaml"; then
             echo "No manifest changes detected, skipping commit."
           else
             git config user.name "github-actions[bot]"
             git config user.email "github-actions[bot]@users.noreply.github.com"
             git pull
-            git add k8s/core/
-            git commit -m "chore: update k8s/core manifests to v${{ steps.version.outputs.version }} [skip ci]"
+            git add "${KUSTOMIZE_DIR}/kustomization.yaml"
+            git commit -m "chore: update dev kustomize image tag to v${VERSION} [skip ci]"
             git push origin ${{ github.ref_name || 'main'}}
           fi
 
