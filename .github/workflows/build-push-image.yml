@@ -23,8 +23,8 @@ on:
       - main
     paths-ignore:
       - "**.md"
-      - "k8s/**"
-      - "argocd/**"
+      - "deploy/k8s/**"
+      - "deploy/argocd/**"
       - docs/**
 
 env:
@@ -169,7 +169,7 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          KUSTOMIZE_DIR="k8s/overlays/dev"
+          KUSTOMIZE_DIR="deploy/k8s/overlays/dev"
           echo "Updating ${KUSTOMIZE_DIR}/kustomization.yaml to ${{ env.IMAGE_NAME }}:v${VERSION}"
           yq -i "(.images[] | select(.name == \"${{ env.IMAGE_NAME }}\") | .newTag) = \"v${VERSION}\"" \
             "${KUSTOMIZE_DIR}/kustomization.yaml"
