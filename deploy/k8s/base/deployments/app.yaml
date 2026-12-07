@@ -17,6 +17,8 @@ spec:
       labels:
         app.kubernetes.io/name: azm-ocr-platform
     spec:
+      imagePullSecrets:
+        - name: acr-credentials
       securityContext:
         runAsUser: 10001
         runAsNonRoot: true
