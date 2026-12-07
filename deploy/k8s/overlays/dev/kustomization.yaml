@@ -5,5 +5,5 @@ resources:
   - ../../base
 images:
   - name: azm-ocr-platform
-    newName: production-acr-registry-vpc.me-central-1.cr.aliyuncs.com/repo-maker-dev/azm-ocr-platform
+    newName: production-acr-registry-vpc.me-central-1.cr.aliyuncs.com/azm-ocr-platform/azm-ocr-platform
     newTag: pending
