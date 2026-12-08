@@ -1,0 +1,9 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: azm-ocr-platform
+resources:
+  - ../../base
+images:
+  - name: azm-ocr-platform
+    newName: production-acr-registry-vpc.me-central-1.cr.aliyuncs.com/azm-ocr-platform/azm-ocr-platform
+    newTag: v1.0.1
