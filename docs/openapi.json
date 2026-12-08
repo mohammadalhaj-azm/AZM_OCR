@@ -744,6 +744,143 @@
         }
       }
     },
+    "/v1/arbitrator/eligibility": {
+      "post": {
+        "tags": [
+          "experimental"
+        ],
+        "summary": "Experimental: does the document show previous arbitration cases, arbitration experience or relevant professional experience?",
+        "description": "Synchronous. The text is extracted like `/v1/printed/extract-and-answer` (Arabic pages by Nuqta, English pages by PaddleOCR, text layers as they are), then the text LLM decides from the document only: `relevant`, `not_relevant`, or `insufficient_information` when the text is missing, too short or unclear. Every `evidence` quote is checked against its page (`verified`); a `relevant` decision without one verified quote is returned as `insufficient_information`. At most `EXTRACT_MAX_PAGES` pages; shares `EXTRACT_MAX_CONCURRENT` with `/v1/extract`. The file is processed in memory only.",
+        "operationId": "arbitrator_eligibility_v1_arbitrator_eligibility_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_arbitrator_eligibility_v1_arbitrator_eligibility_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArbitratorEligibilityResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request Entity Too Large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported Media Type",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ]
+      }
+    },
     "/v1/jobs/{job_id}": {
       "get": {
         "summary": "Job status, and the result when done",
@@ -1221,6 +1358,107 @@
         ],
         "title": "Answer"
       },
+      "ArbitratorEligibilityResult": {
+        "properties": {
+          "isRelevant": {
+            "type": "boolean",
+            "title": "Isrelevant",
+            "description": "true only when status is relevant"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "relevant",
+              "not_relevant",
+              "insufficient_information"
+            ],
+            "title": "Status",
+            "description": "insufficient_information: no or too little readable text, or the model's evidence could not be found in the document; never a guess"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason",
+            "description": "Why, in English (from the text LLM, or the service's own wording)"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/Evidence"
+            },
+            "type": "array",
+            "title": "Evidence"
+          },
+          "file": {
+            "$ref": "#/components/schemas/FileInfo"
+          },
+          "warnings": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "context_truncated",
+                    "printed_ar_unavailable"
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Warnings",
+            "description": "context_truncated: only the first pages (ANSWER_CONTEXT_CHARS) were assessed; printed_ar_unavailable: Arabic pages were read by PaddleOCR only (less reliable text)"
+          },
+          "timingsMs": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Timingsms"
+          },
+          "processing": {
+            "$ref": "#/components/schemas/Processing"
+          }
+        },
+        "type": "object",
+        "required": [
+          "isRelevant",
+          "status",
+          "reason",
+          "evidence",
+          "file",
+          "timingsMs",
+          "processing"
+        ],
+        "title": "ArbitratorEligibilityResult",
+        "description": "Whether the document shows previous arbitration cases, arbitration experience or relevant professional\nexperience. Decided by the text LLM from the document text only, then checked by the service: `relevant` needs at\nleast one evidence quote that is found in the document, otherwise the result is `insufficient_information`."
+      },
+      "Body_arbitrator_eligibility_v1_arbitrator_eligibility_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "contentMediaType": "application/octet-stream",
+            "title": "File"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Profile",
+            "description": "Processing profile: one of your client's (default: its first)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_arbitrator_eligibility_v1_arbitrator_eligibility_post"
+      },
       "Body_extract_and_answer_v1_extract_and_answer_post": {
         "properties": {
           "file": {
@@ -1684,6 +1922,31 @@
           "error"
         ],
         "title": "ErrorResponse"
+      },
+      "Evidence": {
+        "properties": {
+          "page": {
+            "type": "integer",
+            "title": "Page"
+          },
+          "quote": {
+            "type": "string",
+            "title": "Quote",
+            "description": "Supporting text, as quoted by the text LLM"
+          },
+          "verified": {
+            "type": "boolean",
+            "title": "Verified",
+            "description": "The quote was found on that page (false: do not rely on it)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "page",
+          "quote",
+          "verified"
+        ],
+        "title": "Evidence"
       },
       "ExtractResult": {
         "properties": {

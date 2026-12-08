@@ -34,6 +34,12 @@ CODES = {
     "handwriting_unavailable": "(experimental /v1/handwriting) the handwriting model is disabled, not installed, not "
                                "downloaded or its server is unreachable",
     "answer_unavailable": "(experimental /v1/extract-and-answer) the endpoint is disabled (ANSWER_ENABLED=false)",
+    "arbitrator_unavailable": "(experimental /v1/arbitrator/eligibility) the endpoint is disabled (needs "
+                              "PRINTED_AR_ENABLED and LLM_ENABLED)",
+    "printed_ar_unavailable": "(experimental) the printed Arabic model (Nuqta) could not read a page and "
+                              "PRINTED_AR_FALLBACK=fail",
+    "llm_unavailable": "(experimental /v1/arbitrator/eligibility) the text LLM is unreachable or its reply was "
+                       "unusable",
     "internal_error": "processing failed (no details are returned)",
 }
 _DEFAULT_CODE = {400: "invalid_request", 401: "unauthorized", 403: "forbidden", 404: "not_found",

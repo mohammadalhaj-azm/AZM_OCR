@@ -19,6 +19,13 @@ Changes that client systems can see. The API contract is `/v1`, and within it ch
   `review`, `correction`, `answers`, `warnings`, and per page `engine`, `route`, `readings`, `correctedText`,
   `changes`, `warnings`. They appear only in this endpoint's results.
 - New error code `answer_unavailable` (503), returned by this endpoint only.
+- **`POST /v1/arbitrator/eligibility`** (experimental, synchronous, `extract` scope): upload a document (an
+  arbitrator's CV or record of cases) and get `{isRelevant, status, reason, evidence}`. `status` is `relevant`,
+  `not_relevant` or `insufficient_information`. The text is extracted with Nuqta (Arabic) or PaddleOCR, and the text
+  LLM decides from it. Every evidence quote is checked against its page (`verified`). Its own result model is
+  `ArbitratorEligibilityResult`.
+- New error codes `arbitrator_unavailable` and `llm_unavailable` (503), returned by this endpoint only.
+  `printed_ar_unavailable` (503) is also returned synchronously by it.
 - Nothing changes in `/v1/extract`, `/v1/documents`, `/v1/jobs` or their results (the OpenAPI schemas gain optional
   fields only).
 

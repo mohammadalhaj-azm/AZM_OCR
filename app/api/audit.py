@@ -54,6 +54,7 @@ FETCHED, DELETED = "job.fetched", "job.deleted"
 WEBHOOK_DELIVERED, WEBHOOK_FAILED = "webhook.delivered", "webhook.failed"
 EXTRACT_DONE, REQUEST_ERROR = "extract.done", "request.error"
 HANDWRITING_DONE = "handwriting.done"
+ARBITRATOR_DONE = "arbitrator.done"
 # Admin dashboard actions (app/admin); `data.actor` is the admin user name
 ADMIN_LOGIN, ADMIN_LOGIN_FAILED, ADMIN_LOGOUT = "admin.login", "admin.login_failed", "admin.logout"
 ADMIN_CONFIG_SAVED, ADMIN_KEY_CREATED = "admin.config_saved", "admin.key_created"
@@ -63,7 +64,7 @@ ADMIN_SECRET_CREATED, ADMIN_JOB_DELETED, ADMIN_ALERT_ACKED = ("admin.secret_crea
 ADMIN_EVENTS = frozenset({ADMIN_LOGIN, ADMIN_LOGIN_FAILED, ADMIN_LOGOUT, ADMIN_CONFIG_SAVED, ADMIN_KEY_CREATED,
                           ADMIN_KEY_REVOKED, ADMIN_SECRET_CREATED, ADMIN_JOB_DELETED, ADMIN_ALERT_ACKED})
 EVENTS = frozenset({RECEIVED, REPLAYED, STARTED, DONE, FAILED, REQUEUED, FETCHED, DELETED, WEBHOOK_DELIVERED,
-                    WEBHOOK_FAILED, EXTRACT_DONE, REQUEST_ERROR, HANDWRITING_DONE}) | ADMIN_EVENTS
+                    WEBHOOK_FAILED, EXTRACT_DONE, REQUEST_ERROR, HANDWRITING_DONE, ARBITRATOR_DONE}) | ADMIN_EVENTS
 _REF_CONTEXT = b"ocr-audit-external-id"
 
 
