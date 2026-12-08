@@ -426,7 +426,7 @@ profiles:
   | 415 | `unsupported_type` |
   | 422 | `invalid_request` (missing/malformed fields) |
   | 500 | `internal_error` (no details, by design) |
-  | 503 | `queue_full`, `busy`, both with a `Retry-After` header (`RETRY_AFTER_S`, 5); `handwriting_unavailable` (experimental `/v1/handwriting` only) |
+  | 503 | `queue_full`, `busy`, both with a `Retry-After` header (`RETRY_AFTER_S`, 5); `handwriting_unavailable` (experimental `/v1/handwriting` only); `arbitrator_unavailable`, `llm_unavailable`, `printed_ar_unavailable` (experimental `/v1/arbitrator/eligibility`) |
 
   A failed job reports the same codes in `error.code`, plus `internal_error` and `worker_lost` (its worker died
   `JOB_MAX_ATTEMPTS` times, e.g. a file that crashes the OCR).
@@ -1011,6 +1011,44 @@ The model's benchmark numbers are its authors' own and have not been verified he
 - Misraj-DocOCR CER 0.121.
 
 Judge it on your own hand-checked documents.
+
+## Arbitrator eligibility (experimental)
+
+`POST /v1/arbitrator/eligibility` (synchronous, `extract` scope) takes one document, usually an arbitrator's CV or
+record of previous cases, and says whether it shows previous arbitration cases, arbitration experience, or relevant
+professional experience. Nothing else is sent: no case details and no criteria, for now.
+
+1. The text is extracted as in printed extract-and-answer: text layers as they are, Arabic pages by Nuqta, English
+   pages by PaddleOCR. There is no cross-check and no LLM correction.
+2. The text LLM (`ANSWER_LLM_MODEL`, default `LLM_TEXT_MODEL`, for example `qwen4` on the hosted servers) decides
+   from the document only, with up to 10 evidence quotes. It is the same LLM client as extract-and-answer, with the
+   same statistics and retries.
+3. The service checks the reply itself. Every quote must be found on its page (`verified`). If the reply is
+   `relevant` but no quote is verified, the result becomes `insufficient_information`.
+
+```json
+{"isRelevant": true, "status": "relevant", "reason": "…",
+ "evidence": [{"page": 1, "quote": "محكم معتمد لدى مركز التحكيم التجاري", "verified": true}],
+ "file": {...}, "timingsMs": {...}, "processing": {...}}
+```
+
+`status` is one of `relevant`, `not_relevant` or `insufficient_information`. The last one covers no readable text,
+too little or unclear text, or evidence that could not be verified. `isRelevant` is `true` only for `relevant`.
+
+`warnings` can contain:
+- `context_truncated`: only the first `ANSWER_CONTEXT_CHARS` characters were assessed.
+- `printed_ar_unavailable`: Nuqta was down, so Arabic pages were read by PaddleOCR only.
+
+Limits come from `/v1/extract`: `EXTRACT_MAX_PAGES` pages and the shared `EXTRACT_MAX_CONCURRENT` slots.
+
+Errors:
+- `503 arbitrator_unavailable`: `PRINTED_AR_ENABLED` or `LLM_ENABLED` is off.
+- `503 llm_unavailable`: the text LLM failed.
+- `503 printed_ar_unavailable`: Nuqta failed with `PRINTED_AR_FALLBACK=fail`.
+
+```bash
+curl -s -H "X-Api-Key: $KEY" -F file=@cv.pdf http://127.0.0.1:8000/v1/arbitrator/eligibility
+```
 
 ## Docker deployment
 

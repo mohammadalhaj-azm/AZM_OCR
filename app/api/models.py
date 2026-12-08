@@ -370,6 +370,35 @@ class JobView(_Out):
     webhook: WebhookStatus | None = None
 
 
+# --- Experimental: POST /v1/arbitrator/eligibility (separate from the models above; may change) --------------------
+
+class Evidence(_Out):
+    page: int
+    quote: str = Field(description="Supporting text, as quoted by the text LLM")
+    verified: bool = Field(description="The quote was found on that page (false: do not rely on it)")
+
+
+class ArbitratorEligibilityResult(_Out):
+    """Whether the document shows previous arbitration cases, arbitration experience or relevant professional
+    experience. Decided by the text LLM from the document text only, then checked by the service: `relevant` needs at
+    least one evidence quote that is found in the document, otherwise the result is `insufficient_information`."""
+
+    _omit_if_none = frozenset({"warnings"})
+
+    isRelevant: bool = Field(description="true only when status is relevant")
+    status: Literal["relevant", "not_relevant", "insufficient_information"] = Field(
+        description="insufficient_information: no or too little readable text, or the model's evidence could not be "
+                    "found in the document; never a guess")
+    reason: str = Field(description="Why, in English (from the text LLM, or the service's own wording)")
+    evidence: list[Evidence]
+    file: FileInfo
+    warnings: list[Literal["context_truncated", "printed_ar_unavailable"]] | None = Field(
+        None, description="context_truncated: only the first pages (ANSWER_CONTEXT_CHARS) were assessed; "
+                          "printed_ar_unavailable: Arabic pages were read by PaddleOCR only (less reliable text)")
+    timingsMs: dict[str, int]
+    processing: Processing
+
+
 # --- Experimental: POST /v1/handwriting (separate from the models above; may change) ------------------------------
 
 class HandwritingPage(_Out):

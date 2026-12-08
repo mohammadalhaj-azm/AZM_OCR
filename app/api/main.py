@@ -21,7 +21,7 @@ from app.api import audit, errors, middleware, webhook
 from app.api.clients import load_clients
 from app.api.deps import max_request_bytes
 from app.api.metrics import Metrics
-from app.api.routes import answer, documents, extract, handwriting, health, jobs, printed
+from app.api.routes import answer, arbitrator, documents, extract, handwriting, health, jobs, printed
 from app.api.store import JobStore, make_store
 from app.api.worker import AnalyzeFn, Worker
 from app.config import Settings, get_settings
@@ -128,6 +128,7 @@ def create_app(settings: Settings | None = None, services: Any = None, analyze_f
     app.include_router(handwriting.router, max_body_size=max_body)  # experimental
     app.include_router(answer.router, max_body_size=max_body)  # experimental
     app.include_router(printed.router, max_body_size=max_body)  # experimental
+    app.include_router(arbitrator.router, max_body_size=max_body)  # experimental
     app.include_router(jobs.router)
     app.include_router(health.router)
     app.include_router(handwriting.status_router)
