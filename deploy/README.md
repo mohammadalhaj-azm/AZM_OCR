@@ -27,7 +27,7 @@ python3 scripts/smoke_hosted.py          # one test call to every hosted model (
 | Need | Why |
 |---|---|
 | Internet (or a mirror) **while building** | Python packages, base images and the PaddleOCR models are downloaded into the image |
-| Reach `azm-llm.internal:8000` (DNS must resolve) | text LLM `qwen4-35b-a3b` |
+| Reach `azm-llm.internal:8000` (DNS must resolve) | text LLM `qwen4` |
 | Reach `10.1.45.145:8000`, `10.1.45.150:8000`, `10.1.45.151:8081` | Qwen3-VL, Nuqta, PaddleOCR layout service |
 | Port `8000` open to the systems that call the service | the API and the admin dashboard (change with `APP_PORT=9000 sh deploy/up.sh`) |
 
@@ -45,7 +45,7 @@ python3 scripts/smoke_hosted.py          # one test call to every hosted model (
 |---|---|
 | OCR API, job worker, admin dashboard | container `app` (this repository) |
 | PostgreSQL (jobs, results encrypted with `RESULT_ENCRYPTION_KEY`) | container `postgres`, volume `postgres-data` |
-| Text LLM `qwen4-35b-a3b` | `http://azm-llm.internal:8000/v1` (hosted) |
+| Text LLM `qwen4` | `http://azm-llm.internal:8000/v1` (hosted) |
 | Vision LLM `Qwen/Qwen3-VL-8B-Instruct` | `http://10.1.45.145:8000/v1` (hosted) |
 | Printed Arabic OCR `SalahALHaismawi/Nuqta-Arabic-OCR-4B` | `http://10.1.45.150:8000/v1` (hosted) |
 | PaddleOCR (PP-OCRv5 layout service) | `http://10.1.45.151:8081` (hosted) |
@@ -59,7 +59,7 @@ database refuses the password.
 
 - `docker compose -f docker-compose.yml -f docker-compose.hosted.yml --env-file deploy/hosted.env logs app --tail 100`
 - `"refusing to start"` in the log: the message lists the setting that is wrong.
-- `/health` says `"textModel": false`: the text LLM server is unreachable from the container, or doesn't serve `qwen4-35b-a3b`.
+- `/health` says `"textModel": false`: the text LLM server is unreachable from the container, or doesn't serve `qwen4`.
   `scripts/smoke_hosted.py` shows which.
 - Jobs fail with `ocr_unavailable`: the PaddleOCR layout service (`10.1.45.151:8081`) is unreachable.
 - Jobs fail with `printed_ar_unavailable`: the Nuqta server (`10.1.45.150:8000`) is unreachable.

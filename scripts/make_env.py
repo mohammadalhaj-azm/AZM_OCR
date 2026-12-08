@@ -40,7 +40,7 @@ GPU_PRESETS = {
 # LLM_TEXT_MODEL with the id that scripts/smoke_hosted.py prints for the text server.
 HOSTED = {
     "LLM_BASE_URL": "http://azm-llm.internal:8000/v1",
-    "LLM_TEXT_MODEL": "",
+    "LLM_TEXT_MODEL": "qwen4",  # served model name (infra team, 2026-12-08)
     "LLM_EXTRA_BODY": '{"chat_template_kwargs": {"enable_thinking": false}}',  # vLLM; Ollama's switch doesn't apply
     "LLM_VISION_BASE_URL": "http://10.1.45.145:8000/v1",
     "LLM_VISION_MODEL": "Qwen/Qwen3-VL-8B-Instruct",
