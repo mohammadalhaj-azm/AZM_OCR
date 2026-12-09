@@ -303,13 +303,25 @@ def test_live_settings(make_admin):
         == ["settings", "settings"]
 
 
-def test_registry_not_editable_with_api_keys(make_admin):
-    c, _ = make_admin()
+def test_registry_editable_next_to_api_keys(make_admin):
+    c, _ = make_admin()  # API_KEYS only, no CLIENTS_FILE
     login(c)
     reg = c.get("/admin/api/config/registry").json()
-    assert reg["editable"] is False and "API_KEYS" in reg["reason"]
-    r = c.put("/admin/api/config/clients/new", json={"client": {"name": "New"}}, headers=A)
-    assert r.status_code == 422
+    assert reg["editable"] is True and reg["source"] == "api_keys" and reg["registry"]["clients"] == {}
+    # a profile first (no registry client yet: the API_KEYS clients are enough), then a client that uses it
+    assert c.put("/admin/api/config/profiles/text-only", json={"profile": {"detect_id": False}},
+                 headers=A).status_code == 200
+    r = c.put("/admin/api/config/clients/new", json={"client": {"name": "New", "profiles": ["text-only"]}},
+              headers=A)
+    assert r.status_code == 200, r.text
+    new_key = r.json()["key"]
+    assert upload(c, key=new_key).status_code == 202
+    assert upload(c, key=new_key, profile="default").status_code == 403  # the client's own profiles only
+    # the API_KEYS key keeps working, with the default profile or any profile of the registry
+    assert upload(c, key=KEY).status_code == 202
+    assert upload(c, key=KEY, profile="text-only").status_code == 202
+    assert upload(c, key=KEY, profile="missing").status_code == 403
+    assert "new" in c.get("/admin/api/config/registry").json()["registry"]["clients"]
 
 
 def test_registry_management(make_admin):

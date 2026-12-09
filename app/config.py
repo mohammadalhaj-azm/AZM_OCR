@@ -216,7 +216,8 @@ class Settings(BaseSettings):
     # API
     api_keys: str = ""  # comma-separated; empty = every request is rejected (fail closed)
     # Client registry (YAML, see config/clients.example.yaml): key hashes, scopes, webhook settings and limits per
-    # client system. Empty = each API_KEYS entry is a client with all scopes and the global WEBHOOK_* settings.
+    # client system. Each API_KEYS entry is a client with every permission and the global WEBHOOK_* settings, with or
+    # without a registry (e.g. an operator key for testing next to the clients' keys).
     clients_file: str = ""
     upload_dir: Path = Path(tempfile.gettempdir()) / "ocr-id-service"
     # A finished job's content (result, file name, caller metadata) is removed this long after it finished (a
@@ -331,12 +332,11 @@ class Settings(BaseSettings):
             problems.append("JOB_STORE must be postgres (the memory store loses every job on restart)")
         if not self.result_encryption_key:
             problems.append("RESULT_ENCRYPTION_KEY must be set (stored documents and results would be readable)")
-        if not self.clients_file:  # with CLIENTS_FILE the registry is checked (app.api.clients)
-            if not self.api_key_set:
-                problems.append("API_KEYS is empty (or set CLIENTS_FILE)")
-            weak = sum(1 for k in self.api_key_set if len(k) < MIN_SECRET_CHARS or PLACEHOLDER.search(k))
-            if weak:
-                problems.append(f"API_KEYS: {weak} key(s) shorter than {MIN_SECRET_CHARS} characters or a placeholder")
+        if not self.clients_file and not self.api_key_set:  # with CLIENTS_FILE the registry is checked too
+            problems.append("API_KEYS is empty (or set CLIENTS_FILE)")
+        weak = sum(1 for k in self.api_key_set if len(k) < MIN_SECRET_CHARS or PLACEHOLDER.search(k))
+        if weak:
+            problems.append(f"API_KEYS: {weak} key(s) shorter than {MIN_SECRET_CHARS} characters or a placeholder")
         if self.webhook_secret and (len(self.webhook_secret) < MIN_SECRET_CHARS
                                     or PLACEHOLDER.search(self.webhook_secret)):
             problems.append(f"WEBHOOK_SECRET is shorter than {MIN_SECRET_CHARS} characters or a placeholder")
