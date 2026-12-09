@@ -42,5 +42,5 @@ For a new secret, drop `--merge-into` and redirect to a new file with `> $S/$NS/
 
 1. Run `git diff` and confirm only `encryptedData` changed.
 2. Commit with a one-line message. Do not push unless asked.
-3. Apply: `kubectl apply -f $S/$NS/$N.sealedsecret.yaml`. Then check `kubectl -n $NS get secret $N`.
+3. If the file is listed in an overlay `kustomization.yaml`, ArgoCD applies it after merge. Otherwise run `kubectl apply -f <file>`. Check `kubectl -n $NS get secret $N`. Files in overlays that add a name suffix use `--scope namespace-wide` and the name without the suffix.
 4. Restart the workload so pods read the new value.
