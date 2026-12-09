@@ -3,6 +3,7 @@ kind: Kustomization
 namespace: azm-ocr-platform
 resources:
   - ../../base
+  - sealed-secrets/ocr-env.sealedsecret.yaml
 images:
   - name: azm-ocr-platform
     newName: production-acr-registry-vpc.me-central-1.cr.aliyuncs.com/azm-ocr-platform/azm-ocr-platform

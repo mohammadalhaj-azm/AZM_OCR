@@ -1223,3 +1223,38 @@ tests/          pytest; fixtures/synthetic/ holds generated fake documents only
 eval/           evaluation over real documents kept OUTSIDE the repo (Phase 5; run_handwriting_eval.py: handwriting CER/WER;
                 run_routing_eval.py: printed/handwritten routing)
 ```
+
+# Sealed Secrets
+
+Secrets that were applied by hand are stored as SealedSecrets in `sealed-secrets/<cluster>/<namespace>/`. Git holds only ciphertext. Only the controller on that cluster can decrypt it. `sealed-secrets/<cluster>/pub-cert.pem` is the public cert, safe to commit.
+
+Wired secrets are synced by ArgoCD from the overlay kustomization. The rest are not: apply them with `kubectl apply -f`.
+
+## Add or change one key
+
+No cluster access needed. You never see the other values.
+
+```bash
+S=sealed-secrets/<cluster>; N=<name>; NS=<namespace>
+read -rs VALUE; printf '%s' "$VALUE" |
+  kubectl create secret generic $N -n $NS --dry-run=client -o yaml --from-file=<KEY>=/dev/stdin |
+  kubeseal --cert $S/pub-cert.pem -o yaml --merge-into $S/$NS/$N.sealedsecret.yaml; unset VALUE
+```
+
+Check that `git diff` shows only `encryptedData` changes. Commit the SealedSecret. Never commit plaintext.
+
+## Reseal
+
+Key renewal is off, so old SealedSecrets keep working. To move to a new key: `kubeseal --kubeconfig <file> --re-encrypt -o yaml < old.yaml > new.yaml`. Without cluster access, seal each value again.
+
+## Claude skill
+
+`.claude/skills/seal-secret` does these steps and never prints values.
+
+## Where the manifests live
+
+| Cluster / namespace | Secret | File | Synced by ArgoCD |
+|---|---|---|---|
+| `cit-cluster` / `azm-ocr-platform` | `ocr-env` | `main:deploy/k8s/overlays/dev/sealed-secrets/` | yes |
+
+Overlay files use the secret name without the overlay suffix and `--scope namespace-wide`, so the suffix can be added. Keep that scope when you reseal them. ArgoCD syncs the files listed in an overlay `kustomization.yaml`. Other files are not synced: apply them with `kubectl apply -f`.
