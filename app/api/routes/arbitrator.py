@@ -40,7 +40,8 @@ router = APIRouter()
 
 def _facts(result: dict) -> dict:
     """Metadata only: never text, quotes, reasons or file names."""
-    return {"pages": result["file"]["pages"], "status": result["status"], "evidence": len(result["evidence"]),
+    return {"pages": result["file"]["pages"], "status": result["status"], "confidence": result["confidence"],
+            "evidence": len(result["evidence"]),
             "verified": sum(1 for e in result["evidence"] if e["verified"]), "warnings": result.get("warnings", []),
             "model": result["processing"].get("llm")}
 

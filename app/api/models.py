@@ -390,11 +390,20 @@ class ArbitratorEligibilityResult(_Out):
         description="insufficient_information: no or too little readable text, or the model's evidence could not be "
                     "found in the document; never a guess")
     reason: str = Field(description="Why, in English (from the text LLM, or the service's own wording)")
+    confidence: float | None = Field(
+        description="0.05-0.95, computed by the service (not by the model): relevant starts at 0.6, +0.1 per "
+                    "verified quote mentioning arbitration (at most +0.3); not_relevant starts at 0.7, -0.4 when its "
+                    "own verified quotes mention arbitration; -0.2 printed_ar_unavailable, -0.1 context_truncated, "
+                    "-0.1 when a quote is not verified. null for insufficient_information")
+    confidenceLevel: Literal["high", "medium", "low"] | None = Field(
+        description="high: confidence >= 0.8, medium: >= 0.5, low: below; null for insufficient_information")
     evidence: list[Evidence]
     file: FileInfo
-    warnings: list[Literal["context_truncated", "printed_ar_unavailable"]] | None = Field(
+    warnings: list[Literal["context_truncated", "printed_ar_unavailable", "evidence_conflict"]] | None = Field(
         None, description="context_truncated: only the first pages (ANSWER_CONTEXT_CHARS) were assessed; "
-                          "printed_ar_unavailable: Arabic pages were read by PaddleOCR only (less reliable text)")
+                          "printed_ar_unavailable: Arabic pages were read by PaddleOCR only (less reliable text); "
+                          "evidence_conflict: not_relevant, although its verified quotes mention arbitration "
+                          "(check it by hand)")
     timingsMs: dict[str, int]
     processing: Processing
 
