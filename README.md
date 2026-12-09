@@ -340,8 +340,8 @@ curl -s -H "X-Api-Key: change-me" -F "file=@id.jpg" -F "callbackUrl=https://hook
 
 ### Clients (client registry)
 Each system that calls the API is a **client** with a stable id. List them in a YAML file and set
-`CLIENTS_FILE=config/clients.yaml` (start from `config/clients.example.yaml`; then leave `API_KEYS`, `WEBHOOK_SECRET`
-and `WEBHOOK_ALLOWED_HOSTS` empty, or the service refuses to start):
+`CLIENTS_FILE=config/clients.yaml` (start from `config/clients.example.yaml`). `API_KEYS` can stay set next to it:
+see below.
 ```yaml
 clients:
   civil-registry:                     # the id: owns the client's jobs, appears in the logs (client=civil-registry)
@@ -362,9 +362,13 @@ clients:
   gets `503 queue_full` / `503 busy`, while the other clients keep working.
 - **Invalid files fail the start:** unknown fields (a typo never drops a limit silently), malformed hashes, a hash
   listed twice, or a missing secret variable. Changes take effect on restart.
-- **Without `CLIENTS_FILE`**, each `API_KEYS` entry is a client with all scopes and the global `WEBHOOK_*` settings,
-  and its id is a hash of the key: the job owner from before the registry, so existing jobs stay visible.
-  Moving to the registry changes the owners, so switch when no unfinished jobs are left (or wait `RESULT_TTL_S`).
+- **`API_KEYS`**, with or without a registry: each entry is a client with every permission and the global
+  `WEBHOOK_*` settings, and its id is a hash of the key: the job owner from before the registry, so existing jobs
+  stay visible. Next to a registry (`CLIENTS_FILE` or the dashboard) it is an operator key, e.g. for testing every
+  API: it uses the `default` profile unless a request names another (`"profile": "<name>"`, any profile of the
+  registry). These clients are not shown in the dashboard, a key can't be in both places, and `WEBHOOK_SECRET` /
+  `WEBHOOK_ALLOWED_HOSTS` apply only to them (without `API_KEYS`, setting them next to a registry is an error).
+  Moving a key into the registry changes its jobs' owner, so do it when none of its jobs are unfinished.
 - Rejected keys are logged as `auth rejected reason=no_key|unknown_key|disabled client=<id> path=... req=...`,
   never the key itself.
 
@@ -742,7 +746,7 @@ at once don't overwrite each other: the second save gets `409` and reloads.
   - **Where the registry lives:** the first change moves it from `CLIENTS_FILE` into the database. From then on the
     dashboard version is used and `CLIENTS_FILE` is no longer read. **Export YAML** downloads it in the
     `CLIENTS_FILE` format, for version control.
-  - **Not with `API_KEYS`:** move to a client registry first, as for `CLIENTS_FILE`.
+  - **With `API_KEYS`:** its keys keep working next to the registry and are not listed or edited here.
 - **Profiles:** create, edit or delete them (a profile still used by a client can't be deleted).
 - **ID rules and document types:** see the active rules (keywords and patterns per document type), and create rule
   sets as YAML. Each set is validated, stored as `db:<name>`, and can be used by `ID_PATTERNS_PATH` or a profile's

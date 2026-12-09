@@ -5,7 +5,7 @@ import { columnChart, withTable, SERIES } from "../charts.js";
 import { int, ms, ago, dateTime, duration } from "../format.js";
 import { activityList, buckets, timeFormatter, docLink } from "./common.js";
 
-const SOURCE = { file: "CLIENTS_FILE", dashboard: "managed in this dashboard", api_keys: "API_KEYS (no registry)", none: "none" };
+const SOURCE = { file: "CLIENTS_FILE", dashboard: "managed in this dashboard", api_keys: "API_KEYS only (no registry yet)", none: "none" };
 
 export async function render(root, ctx) {
   const range = ctx.rangePicker("24h");

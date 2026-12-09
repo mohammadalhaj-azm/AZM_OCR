@@ -1,5 +1,5 @@
 # Client registry: every system allowed to call the API. Copy to config/clients.yaml, edit, and set
-# CLIENTS_FILE=config/clients.yaml (then leave API_KEYS, WEBHOOK_SECRET and WEBHOOK_ALLOWED_HOSTS empty).
+# CLIENTS_FILE=config/clients.yaml. API_KEYS (optional) adds full-access clients on top, e.g. an operator test key.
 #
 # The file holds NO secrets, so it can be reviewed and versioned like code:
 #   - API keys are stored as SHA-256 hashes. `uv run python scripts/client_key.py new` prints a new key (hand it to

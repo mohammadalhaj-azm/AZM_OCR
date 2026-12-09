@@ -5,6 +5,7 @@ import base64
 import pytest
 import yaml
 
+from app.api import permissions as perms
 from app.api.clients import SCOPES, ClientRegistry, key_hash, load_clients
 from app.config import ConfigError, Settings
 
@@ -103,13 +104,47 @@ def test_clients_file_problems(tmp_path):
 
 
 @pytest.mark.parametrize("kw,fragment", [
-    ({"api_keys": "key-a"}, "not both"),
     ({"webhook_secret": "s"}, "configured per client"),
     ({"webhook_allowed_hosts": "hooks.internal"}, "configured per client"),
 ])
-def test_clients_file_excludes_the_global_settings(tmp_path, kw, fragment):
+def test_clients_file_excludes_the_global_webhook_settings_without_api_keys(tmp_path, kw, fragment):
     with pytest.raises(ConfigError, match=fragment):
         load_clients(settings_for(tmp_path, two_clients(), **kw))
+
+
+OPERATOR_KEY = "op-" + "k" * 40
+
+
+def test_api_keys_next_to_clients_file(tmp_path):
+    path = tmp_path / "clients.yaml"
+    path.write_text(yaml.safe_dump({"profiles": {"text-only": {"detect_id": False}}, "clients": two_clients()}),
+                    encoding="utf-8")
+    s = Settings(_env_file=None, clients_file=str(path), api_keys=OPERATOR_KEY, webhook_secret="s" * 40,
+                 webhook_allowed_hosts="hooks.internal")
+    reg = load_clients(s)
+    assert reg.source == "file" and len(reg.clients) == 3
+    op = reg.authenticate(OPERATOR_KEY)
+    assert op.id == key_hash(OPERATOR_KEY)[:16] and op.permissions == perms.ALL
+    assert op.profiles == ("default", "text-only")  # the default first, then every profile of the registry
+    assert reg.profile_for(op).name == "default" and reg.profile_for(op, "text-only").name == "text-only"
+    assert op.webhook_secret == "s" * 40 and op.webhook_hosts == {"hooks.internal"}
+    archive = reg.authenticate(KEY_B)  # registry clients are unchanged
+    assert archive.id == "archive" and archive.webhook_secret == "" and reg.profile_for(archive, "text-only") is None
+
+
+def test_api_keys_alone_make_an_empty_registry_valid(tmp_path):
+    reg = load_clients(settings_for(tmp_path, {}, api_keys=OPERATOR_KEY))
+    assert [c.id for c in reg.clients] == [key_hash(OPERATOR_KEY)[:16]]
+    with pytest.raises(ConfigError, match="at least one client"):
+        load_clients(settings_for(tmp_path, {}))
+
+
+def test_api_key_cannot_also_be_a_registry_key(tmp_path):
+    with pytest.raises(ConfigError, match="also a key of client archive"):
+        load_clients(settings_for(tmp_path, two_clients(), api_keys=KEY_B))
+    clients = {key_hash(OPERATOR_KEY)[:16]: two_clients()["archive"]}
+    with pytest.raises(ConfigError, match="taken by an API_KEYS entry"):
+        load_clients(settings_for(tmp_path, clients, api_keys=OPERATOR_KEY))
 
 
 def test_production_checks_the_registry(tmp_path, monkeypatch):

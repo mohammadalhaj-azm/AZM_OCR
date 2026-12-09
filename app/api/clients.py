@@ -5,8 +5,11 @@ no secrets: API keys are stored as SHA-256 hashes (several per client, for rotat
 secret is read from the environment variable the file names. The client id owns the client's jobs and appears in the
 logs, so rotating a key never hides a client's jobs.
 
-Without CLIENTS_FILE every API_KEYS entry is a client with all scopes and the global WEBHOOK_* settings, and its id
-is the job owner used before the registry existed (a hash of the key), so existing jobs stay visible.
+Every API_KEYS entry is a client with every permission and the global WEBHOOK_* settings, and its id is the job owner
+used before the registry existed (a hash of the key), so existing jobs stay visible. API_KEYS can be used together
+with a registry (CLIENTS_FILE or the dashboard), e.g. an operator key for testing next to the clients' keys: its
+clients then come on top of the registry's, may use every profile (`default` first), and are not shown or edited in
+the dashboard.
 
 A client may use one or more processing profiles (`profiles:` in the same file, see app/profiles.py); the first one
 in its list is its default, and a request can pick another with the `profile` field.
@@ -98,7 +101,7 @@ class ClientConfig(_Strict):
 
 class RegistryFile(_Strict):
     profiles: dict[str, dict[str, Any]] = Field(default_factory=dict)  # validated as app.profiles.Profile
-    clients: dict[str, ClientConfig] = Field(min_length=1)
+    clients: dict[str, ClientConfig] = Field(default_factory=dict)  # at least one, unless API_KEYS is set
 
 
 # --- Runtime ------------------------------------------------------------------------------------------------------
@@ -202,14 +205,20 @@ class ClientRegistry:
 
     @classmethod
     def from_api_keys(cls, settings: Settings) -> "ClientRegistry":
-        clients, hashes = [], {}
-        for key in sorted(settings.api_key_set):
-            h = key_hash(key)
-            client = Client(id=h[:16], name="API_KEYS entry", webhook_secret=settings.webhook_secret,
-                            webhook_hosts=frozenset(settings.webhook_host_set))
-            clients.append(client)
-            hashes[h] = client.id
+        clients, hashes = _api_key_clients(settings, profile_names=(DEFAULT,))
         return cls(clients, hashes, "api_keys")
+
+
+def _api_key_clients(settings: Settings, profile_names: tuple[str, ...]) -> tuple[list[Client], dict[str, str]]:
+    """A client per API_KEYS entry (every permission, the global WEBHOOK_* settings) and its key hash."""
+    clients, hashes = [], {}
+    for key in sorted(settings.api_key_set):
+        h = key_hash(key)
+        client = Client(id=h[:16], name="API_KEYS entry", profiles=profile_names,
+                        webhook_secret=settings.webhook_secret, webhook_hosts=frozenset(settings.webhook_host_set))
+        clients.append(client)
+        hashes[h] = client.id
+    return clients, hashes
 
 
 @lru_cache
@@ -223,14 +232,10 @@ def _secret_from_env(name: str) -> str:
 
 
 def load_clients(settings: Settings) -> ClientRegistry:
-    """The registry from CLIENTS_FILE, or from API_KEYS without it. ConfigError for an invalid configuration."""
+    """The registry from CLIENTS_FILE (plus the API_KEYS clients, if any), or from API_KEYS without it.
+    ConfigError for an invalid configuration."""
     if not settings.clients_file:
         return ClientRegistry.from_api_keys(settings)
-    if settings.api_key_set:
-        raise ConfigError("set CLIENTS_FILE or API_KEYS, not both (list the keys' hashes in the clients file)")
-    if settings.webhook_secret or settings.webhook_host_set:
-        raise ConfigError("with CLIENTS_FILE, webhooks are configured per client: "
-                          "remove WEBHOOK_SECRET and WEBHOOK_ALLOWED_HOSTS")
     path = Path(settings.clients_file)
     return registry_from_config(read_clients_file(path), settings, origin=f"CLIENTS_FILE {path}")
 
@@ -255,6 +260,11 @@ def registry_from_config(raw: dict, settings: Settings, *, origin: str = "CLIENT
     except ValidationError as e:  # the file holds no secrets, so the details can be shown
         raise ConfigError(f"{origin} is invalid: {e}") from None
 
+    if not cfg.clients and not settings.api_key_set:
+        raise ConfigError(f"{origin} is invalid: clients: at least one client is needed (or set API_KEYS)")
+    if (settings.webhook_secret or settings.webhook_host_set) and not settings.api_key_set:
+        raise ConfigError("with a client registry, webhooks are configured per client: remove WEBHOOK_SECRET and "
+                          "WEBHOOK_ALLOWED_HOSTS (they apply only to API_KEYS clients)")
     profiles = _load_profiles(cfg.profiles, settings)
     clients, hashes = [], {}
     for client_id, c in cfg.clients.items():
@@ -291,7 +301,13 @@ def registry_from_config(raw: dict, settings: Settings, *, origin: str = "CLIENT
                               extract_concurrent=c.limits.extract_concurrent,
                               result_ttl_s=c.retention.result_ttl_s, rate_per_minute=c.limits.rate_per_minute,
                               quota_per_day=c.limits.quota_per_day, quota_per_month=c.limits.quota_per_month))
-    return ClientRegistry(clients, hashes, source, profiles)
+    key_clients, key_hashes = _api_key_clients(settings, profile_names=(DEFAULT, *sorted(profiles)))
+    for h, client_id in key_hashes.items():
+        if h in hashes:
+            raise ConfigError(f"an API_KEYS entry is also a key of client {hashes[h]}: use it in one place only")
+        if client_id in cfg.clients:
+            raise ConfigError(f"client id {client_id} is taken by an API_KEYS entry: rename the client")
+    return ClientRegistry(clients + key_clients, hashes | key_hashes, source, profiles)
 
 
 def _load_profiles(raw: dict[str, dict[str, Any]], settings: Settings) -> dict[str, Profile]:

@@ -65,6 +65,14 @@ def test_production_rejects_unsafe_settings(override, fragment):
         Settings(**{**SAFE_PRODUCTION, **override}).check_production()
 
 
+def test_production_checks_api_keys_next_to_a_clients_file():
+    problems = Settings(**{**SAFE_PRODUCTION, "clients_file": "config/clients.yaml", "api_keys": "short-key"}
+                        ).production_problems()
+    assert "API_KEYS: 1 key(s) shorter than 32 characters or a placeholder" in problems
+    assert Settings(**{**SAFE_PRODUCTION, "clients_file": "config/clients.yaml", "api_keys": ""}
+                    ).production_problems() == []  # API_KEYS is optional with a registry
+
+
 def test_production_errors_never_contain_secret_values():
     s = Settings(**{**SAFE_PRODUCTION, "api_keys": "zz-change-me-qq", "webhook_secret": "qq-short-zz",
                     "database_url": "postgresql://ocr:yy-change-me-xx@db/ocr"})

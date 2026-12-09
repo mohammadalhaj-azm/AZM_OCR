@@ -5,7 +5,7 @@ rule sets, stored as append-only versions (`ocr_config_versions`).
   every replica within CONFIG_POLL_S; `restart` settings are applied when a replica starts (the dashboard shows them
   as pending). Infrastructure (database, LLM server URLs, keys, secrets, environment) can't be changed here.
 - **Registry**: the CLIENTS_FILE format. Once a version exists in the database it replaces CLIENTS_FILE (the first
-  dashboard edit starts from the file). Not available with API_KEYS (same rule as CLIENTS_FILE).
+  dashboard edit starts from the file). API_KEYS clients (if set) are added on top and are not edited here.
 - **Rule sets**: rules YAML referenced as `db:<name>` by ID_PATTERNS_PATH or a profile's `id_patterns`.
 
 Every change is validated with the same code the service uses at startup before it is saved, every replica checks
@@ -167,9 +167,7 @@ class ManagedConfig:
         return dict((v or {}).get("content", {}).get("overrides", {}))
 
     def registry_editable(self) -> tuple[bool, str]:
-        if self.s.api_key_set:
-            return False, "API_KEYS is set: move to a client registry (CLIENTS_FILE) to manage clients here"
-        return True, ""
+        return True, ""  # API_KEYS clients (if any) are added on top of the registry (app.api.clients)
 
     def registry_content(self) -> tuple[dict, int | None, str]:
         """(content, version id or None, source) of the current registry, in the CLIENTS_FILE format."""
