@@ -5,14 +5,14 @@ import { h, clear, card, table, badge, select, seg, modal, confirm, toast, showS
 import { dateTime, ago, DOC_TYPE_LABELS, label as labelOf } from "../format.js";
 
 const TABS = [["settings", "Settings"], ["clients", "Clients & keys"], ["profiles", "Profiles"], ["rules", "ID rules & document types"],
-  ["history", "History"]];
+  ["history", "History"], ["users", "Users & roles"]];
 
 export async function render(root, ctx) {
   const tab = ctx.params.tab || "settings";
   root.append(h("nav", { class: "tabs" }, TABS.map(([id, text]) => h("a", { href: `#/config?tab=${id}`, class: id === tab ? "on" : "" }, text))));
   const body = h("div", { class: "grid" });
   root.append(body);
-  const fn = { settings: renderSettings, clients: renderClients, profiles: renderProfiles, rules: renderRules, history: renderHistory }[tab] || renderSettings;
+  const fn = { settings: renderSettings, clients: renderClients, profiles: renderProfiles, rules: renderRules, history: renderHistory, users: renderUsers }[tab] || renderSettings;
   return fn(body, ctx);
 }
 
@@ -58,7 +58,7 @@ async function renderSettings(body, ctx) {
   const list = h("div");
   for (const r of rows) {
     const row = h("div", { class: "setting-row" });
-    const editable = ctx.isAdmin && r.mode !== "locked";
+    const editable = ctx.can("config.write") && r.mode !== "locked";
     const mark = (value) => {
       const same = String(value) === String(r.value);
       if (same) delete edits[r.key]; else edits[r.key] = value;
@@ -92,7 +92,7 @@ async function renderSettings(body, ctx) {
     } catch (e) { failed(e); }
   });
   body.append(card(null, h("div", null, rows.length ? list : empty("Nothing to edit in this group (show read-only settings to see them)."),
-    ctx.isAdmin ? h("div", { class: "sticky-bar" }, comment, saveBtn) : null), { cls: "flush" }));
+    ctx.can("config.write") ? h("div", { class: "sticky-bar" }, comment, saveBtn) : null), { cls: "flush" }));
 }
 
 // =================================================================================================================
@@ -102,41 +102,53 @@ async function renderClients(body, ctx) {
   const d = await api.get("/config/registry");
   if (ctx.stale()) return;
   const reg = d.registry;
-  const can = ctx.isAdmin && d.editable;
+  const can = ctx.can("clients.write") && d.editable;
   body.append(...[persistBanner(d.persistent), !d.editable ? h("div", { class: "banner" }, d.reason) : null,
     d.source === "file" ? h("div", { class: "banner info" }, "The registry comes from CLIENTS_FILE. The first change saved here "
       + "moves it into the dashboard (versioned in the database); CLIENTS_FILE is then no longer read.") : null].filter(Boolean));
   body.append(h("div", { class: "filters" },
     can ? h("button", { class: "btn primary", type: "button", onclick: () => editClient(ctx, d, null) }, "New client") : null,
-    ctx.isAdmin ? h("a", { class: "btn", href: "/admin/api/config/export/registry", download: "clients.yaml" }, "Export YAML") : null,
+    ctx.can("clients.write") ? h("a", { class: "btn", href: "/admin/api/config/export/registry", download: "clients.yaml" }, "Export YAML") : null,
     h("span", { class: "muted" }, `Source: ${d.source}${d.version ? ` · version ${d.version}` : ""}`)));
   const rows = Object.entries(reg.clients || {}).map(([id, c]) => ({ id, ...c }));
   body.append(card(null, table([
     { key: "id", label: "Client", render: (c) => h("div", null, h("div", null, c.name), h("div", { class: "mono muted" }, c.id)) },
     { key: "enabled", label: "Status", render: (c) => (c.enabled === false ? badge("Disabled", "neutral") : badge("Enabled", "good")) },
-    { key: "scopes", label: "Scopes", render: (c) => (c.scopes || ["documents", "extract"]).join(", ") },
+    { key: "scopes", label: "API access", render: (c) => (c.permissions || (c.groups || []).length
+      ? `${(c.effectivePermissions || []).length} of ${d.permissionCatalog.permissions.length} endpoints`
+      : `scopes: ${(c.scopes || ["documents", "extract"]).join(", ")}`) },
     { key: "profiles", label: "Profiles", render: (c) => (c.profiles || ["default"]).join(", ") },
     { key: "keys", label: "Keys", render: (c) => h("div", { class: "chips" }, (c.keys || []).map((k) => h("span", { class: "chip mono" }, `${k}…`))) },
     { key: "webhook", label: "Webhook", render: (c) => (c.webhook ? `${(c.webhook.allowed_hosts || []).join(", ")} · ${c.webhook.managed_secret ? "secret in dashboard" : `secret ${c.webhook.secret_env}`}` : "off") },
     { key: "limits", label: "Limits", render: (c) => [c.limits?.max_queued_jobs ? `queue ${c.limits.max_queued_jobs}` : null,
-      c.limits?.extract_concurrent ? `sync ${c.limits.extract_concurrent}` : null].filter(Boolean).join(" · ") || "global" },
+      c.limits?.extract_concurrent ? `sync ${c.limits.extract_concurrent}` : null,
+      c.limits?.rate_per_minute ? `${c.limits.rate_per_minute}/min` : null,
+      c.limits?.quota_per_day ? `${c.limits.quota_per_day}/day` : null,
+      c.limits?.quota_per_month ? `${c.limits.quota_per_month}/month` : null].filter(Boolean).join(" · ") || "global" },
+    { key: "retention", label: "Results kept", render: (c) => (c.retention?.result_ttl_s !== undefined && c.retention?.result_ttl_s !== null
+      ? `${c.retention.result_ttl_s} s` : "global") },
   ], rows, { onRow: (c) => editClient(ctx, d, c.id), emptyText: "No clients yet." }), { cls: "flush" }));
   if (ctx.params.client && reg.clients?.[ctx.params.client]) editClient(ctx, d, ctx.params.client);
 }
 
 function editClient(ctx, d, id) {
-  const can = ctx.isAdmin && d.editable;
+  const can = ctx.can("clients.write") && d.editable;
   const c = id ? JSON.parse(JSON.stringify(d.registry.clients[id])) : { name: "", scopes: ["documents", "extract"], profiles: ["default"], enabled: true };
   const profileNames = ["default", ...Object.keys(d.registry.profiles || {})];
   const f = {
     id: h("input", { type: "text", value: id || "", placeholder: "e.g. civil-registry", disabled: !!id, pattern: "[a-z0-9][a-z0-9._-]{0,63}" }),
     name: h("input", { type: "text", value: c.name || "", placeholder: "Display name" }),
     enabled: h("input", { type: "checkbox", checked: c.enabled !== false }),
-    scopes: Object.fromEntries(d.scopes.map((sc) => [sc, h("input", { type: "checkbox", checked: (c.scopes || d.scopes).includes(sc) })])),
+    perms: Object.fromEntries(d.permissionCatalog.permissions.map((p) => [p.id, h("input", { type: "checkbox",
+      checked: (c.effectivePermissions || (id ? [] : d.permissionCatalog.permissions.map((x) => x.id))).includes(p.id) })])),
+    rate: h("input", { type: "number", min: 1, value: c.limits?.rate_per_minute ?? "", placeholder: "unlimited" }),
+    day: h("input", { type: "number", min: 0, value: c.limits?.quota_per_day ?? "", placeholder: "unlimited" }),
+    month: h("input", { type: "number", min: 0, value: c.limits?.quota_per_month ?? "", placeholder: "unlimited" }),
     profiles: Object.fromEntries(profileNames.map((p) => [p, h("input", { type: "checkbox", checked: (c.profiles || ["default"]).includes(p) })])),
     defaultProfile: null,
     maxQueued: h("input", { type: "number", min: 0, value: c.limits?.max_queued_jobs ?? "", placeholder: "global" }),
     extract: h("input", { type: "number", min: 1, value: c.limits?.extract_concurrent ?? "", placeholder: "global" }),
+    ttl: h("input", { type: "number", min: 0, value: c.retention?.result_ttl_s ?? "", placeholder: "RESULT_TTL_S" }),
     hooks: h("input", { type: "text", value: (c.webhook?.allowed_hosts || []).join(", "), placeholder: "hooks.example.internal (comma separated)" }),
     window: h("input", { type: "number", min: 0, value: c.webhook?.retry_window_s ?? "", placeholder: "default" }),
     secretEnv: h("input", { type: "text", value: c.webhook?.secret_env || "", placeholder: c.webhook?.managed_secret ? "managed in the dashboard" : "WEBHOOK_SECRET_MY_CLIENT" }),
@@ -154,11 +166,22 @@ function editClient(ctx, d, id) {
   const field = (text, el, hint) => h("label", { class: "field" }, h("span", null, text), el, hint ? h("span", { class: "muted" }, hint) : null);
   const form = h("div", { class: "grid" },
     h("div", { class: "grid cols-2" }, field("Client id", f.id, "Owns its jobs and appears in the logs: keep it stable."), field("Name", f.name)),
-    h("div", { class: "filters" }, h("label", { class: "check" }, f.enabled, "Enabled (a disabled client's keys get 401)"),
-      ...d.scopes.map((sc) => h("label", { class: "check" }, f.scopes[sc], `scope: ${sc}`))),
+    h("div", { class: "filters" }, h("label", { class: "check" }, f.enabled, "Enabled (a disabled client's keys get 401)")),
+    h("h3", null, "API access"),
+    !id || c.permissions || (c.groups || []).length ? null : h("p", { class: "muted" },
+      `This client still uses the old scopes (${(c.scopes || d.scopes).join(", ")}). Saving keeps the same endpoints, listed one by one.`),
+    ...d.permissionCatalog.groups.map((g) => h("div", { class: "filters" }, h("span", { class: "secondary" }, `${g.label}:`),
+      ...g.permissions.map((pid) => {
+        const p = d.permissionCatalog.permissions.find((x) => x.id === pid);
+        return h("label", { class: "check", title: `${p.method} ${p.path}` }, f.perms[pid], p.label, p.experimental ? " (experimental)" : "");
+      }))),
     h("div", { class: "filters" }, h("span", { class: "secondary" }, "Profiles:"), ...profileNames.map((p) => h("label", { class: "check" }, f.profiles[p], p)),
       h("span", { class: "secondary" }, "default:"), f.defaultProfile),
     h("div", { class: "grid cols-2" }, field("Max queued jobs", f.maxQueued), field("Max simultaneous sync extracts", f.extract)),
+    h("div", { class: "grid cols-3" }, field("Requests per minute", f.rate, "All endpoints, all replicas. Over it: 429 rate_limited."),
+      field("Processing requests per day", f.day, "UTC day. Over it: 429 quota_exceeded."), field("Processing requests per month", f.month)),
+    field("Keep results for (seconds)", f.ttl, "After this the result content is removed; the job record stays. A profile's "
+      + "result_ttl_s wins. Empty = the global RESULT_TTL_S."),
     h("h3", null, "Webhook"),
     h("div", { class: "grid cols-2" }, field("Allowed callback hosts", f.hooks, "Empty = callbacks off."), field("Retry window (s)", f.window)),
     field("Signing secret environment variable", f.secretEnv, c.webhook?.managed_secret ? "This client uses a secret generated in the dashboard. Leave empty to keep it." : "Or save first, then generate a secret here."),
@@ -189,8 +212,13 @@ function editClient(ctx, d, id) {
       const limits = {};
       if (f.maxQueued.value !== "") limits.max_queued_jobs = Number(f.maxQueued.value);
       if (f.extract.value !== "") limits.extract_concurrent = Number(f.extract.value);
-      const client = { name: f.name.value.trim(), enabled: f.enabled.checked, scopes: d.scopes.filter((sc) => f.scopes[sc].checked),
+      if (f.rate.value !== "") limits.rate_per_minute = Number(f.rate.value);
+      if (f.day.value !== "") limits.quota_per_day = Number(f.day.value);
+      if (f.month.value !== "") limits.quota_per_month = Number(f.month.value);
+      const client = { name: f.name.value.trim(), enabled: f.enabled.checked, scopes: c.scopes || d.scopes,
+        permissions: d.permissionCatalog.permissions.map((p) => p.id).filter((pid) => f.perms[pid].checked), groups: [],
         profiles: profiles.length ? profiles : ["default"], limits,
+        retention: f.ttl.value === "" ? {} : { result_ttl_s: Number(f.ttl.value) },
         webhook: hosts.length ? { allowed_hosts: hosts, retry_window_s: f.window.value === "" ? null : Number(f.window.value), secret_env: f.secretEnv.value.trim() || null } : null };
       try {
         const r = await api.put(`/config/clients/${encodeURIComponent(cid)}`, { client, baseVersion: d.version });
@@ -210,7 +238,7 @@ function editClient(ctx, d, id) {
 async function renderProfiles(body, ctx) {
   const d = await api.get("/config/registry");
   if (ctx.stale()) return;
-  const can = ctx.isAdmin && d.editable;
+  const can = ctx.can("config.write") && d.editable;
   const profiles = d.registry.profiles || {};
   const users = (name) => Object.entries(d.registry.clients || {}).filter(([, c]) => (c.profiles || ["default"]).includes(name)).map(([id]) => id);
   body.append(...[persistBanner(d.persistent), !d.editable ? h("div", { class: "banner" }, d.reason) : null].filter(Boolean));
@@ -226,7 +254,7 @@ async function renderProfiles(body, ctx) {
 }
 
 function editProfile(ctx, d, name) {
-  const can = ctx.isAdmin && d.editable;
+  const can = ctx.can("config.write") && d.editable;
   const spec = name ? { ...(d.registry.profiles[name] || {}) } : {};
   const nameInput = h("input", { type: "text", value: name || "", disabled: !!name, placeholder: "e.g. civil-ids" });
   const inputs = {};
@@ -282,7 +310,7 @@ async function renderRules(body, ctx) {
   body.append(h("div", { class: "grid cols-2" },
     card("Active rules", sum.error ? errorBox(sum.error) : kv([["In use", h("span", { class: "mono" }, d.active)], ["Version", d.activeVersion || "–"],
       ["Keywords", `${sum.keywords} (+${sum.negativeKeywords} negative)`], ["ID-number patterns", `${sum.patterns} · countries ${sum.countries.join(", ") || "–"}`]]),
-    { actions: ctx.isAdmin ? h("a", { href: "#/config?tab=settings&group=ID%20detection" }, "Change") : null }),
+    { actions: ctx.can("config.write") ? h("a", { href: "#/config?tab=settings&group=ID%20detection" }, "Change") : null }),
     card("Document types", sum.byDocType ? table([
       { key: "type", label: "Type", render: (r) => DOC_TYPE_LABELS[r.type] || r.type },
       { key: "keywords", label: "Keywords", cls: "r" }, { key: "patterns", label: "Patterns", cls: "r" },
@@ -290,7 +318,7 @@ async function renderRules(body, ctx) {
       sub: "the classes the detector decides between (fixed); rules give them evidence" })));
 
   const sets = Object.entries(d.sets);
-  body.append(h("div", { class: "filters" }, ctx.isAdmin ? h("button", { class: "btn primary", type: "button",
+  body.append(h("div", { class: "filters" }, ctx.can("config.write") ? h("button", { class: "btn primary", type: "button",
     onclick: () => editRules(ctx, null, d.file.yaml) }, "New rule set from the file") : null,
   h("span", { class: "muted" }, "Rule sets are referenced as db:<name> by ID_PATTERNS_PATH or a profile.")));
   body.append(card("Rule sets", table([
@@ -303,7 +331,7 @@ async function renderRules(body, ctx) {
 }
 
 function editRules(ctx, name, yaml, readOnly = false, meta = null) {
-  const can = ctx.isAdmin && !readOnly;
+  const can = ctx.can("config.write") && !readOnly;
   const nameInput = h("input", { type: "text", value: name || "", disabled: !!name || readOnly, placeholder: "e.g. civil" });
   const area = h("textarea", { rows: 22, spellcheck: false, readOnly: !can }, yaml || "");
   const result = h("div");
@@ -314,7 +342,7 @@ function editRules(ctx, name, yaml, readOnly = false, meta = null) {
     return r.ok;
   };
   const actions = [{ text: "Close" }, { text: "Validate", onClick: async () => { await validate(); return true; } }];
-  if (ctx.isAdmin && name && meta) {
+  if (ctx.can("config.write") && name && meta) {
     actions.unshift({ text: "Delete", cls: "danger", onClick: async () => {
       if (!await confirm(`Delete rule set ${name}?`, "Only possible when nothing uses it.", { okText: "Delete", danger: true })) return true;
       try { await api.del(`/config/rules/${encodeURIComponent(name)}`); toast("Rule set deleted", name, "good"); ctx.rerender(); return false; } catch (e) { failed(e); return true; }
@@ -387,7 +415,7 @@ async function showVersion(ctx, row, items) {
     .map(([op, text]) => h("div", { class: op === "+" ? "level-WARNING" : op === "-" ? "level-ERROR" : "muted" }, `${op} ${text}`)))
     : h("div", { class: "json" }, now);
   const actions = [{ text: "Close" }];
-  if (ctx.isAdmin) {
+  if (ctx.can("config.write")) {
     actions.push({ text: `Restore version ${row.id}`, cls: "primary", onClick: async () => {
       if (!await confirm(`Restore version ${row.id}?`, "Its content is saved as a new version and applied on every replica.", { okText: "Restore" })) return true;
       try { const r = await api.post(`/config/versions/${row.id}/restore`); toast("Restored", `as version ${r.version}`, "good"); ctx.rerender(); return false; } catch (e) { failed(e); return true; }
@@ -396,3 +424,28 @@ async function showVersion(ctx, row, items) {
   modal(`Version ${row.id} · ${row.kind}`, h("div", { class: "grid" }, h("p", { class: "secondary" },
     `${dateTime(row.at)} by ${row.actor}${row.comment ? ` · ${row.comment}` : ""}${prev ? ` · changes since version ${prev.id}` : " · first version"}`), view), actions, { wide: true });
 }
+
+// =================================================================================================================
+// Users & roles (read from ADMIN_USERS_FILE; sessions can be ended here)
+// =================================================================================================================
+async function renderUsers(body, ctx) {
+  const d = await api.get("/users");
+  if (ctx.stale()) return;
+  const me = ctx.me?.user?.username;
+  body.append(card(null, table([
+    { key: "username", label: "User", render: (u) => h("div", null, h("div", null, u.name), h("div", { class: "mono muted" }, u.username)) },
+    { key: "role", label: "Role", render: (u) => badge(u.role, u.role === "admin" ? "warning" : "neutral") },
+    { key: "actions", label: "May change", nosort: true, render: (u) => (u.actions.length ? u.actions.join(", ") : h("span", { class: "muted" }, "nothing (read-only)")) },
+    { key: "sessionsEndedAt", label: "Sessions ended", render: (u) => (u.sessionsEndedAt ? dateTime(u.sessionsEndedAt) : "–") },
+    { key: "end", label: "", nosort: true, render: (u) => (u.username === me || ctx.can("security.write") ? h("button", { class: "btn sm danger", type: "button", onclick: async () => {
+      if (!await confirm(`Sign ${u.username} out everywhere?`, "Every session of this user ends on every replica within seconds.", { okText: "Sign out", danger: true })) return;
+      try { await api.post(`/users/${encodeURIComponent(u.username)}/sessions/revoke`); toast("Sessions ended", u.username, "good"); ctx.rerender(); } catch (e) { failed(e); }
+    } }, "Sign out everywhere") : null) },
+  ], d.users), { cls: "flush" }));
+  body.append(card("Roles", table([
+    { key: "role", label: "Role", render: (r) => h("span", { class: "mono" }, r.role) },
+    { key: "actions", label: "May change (everyone may read)", nosort: true, render: (r) => r.actions.join(", ") || "nothing" },
+  ], Object.entries(d.roles).map(([role, actions]) => ({ role, actions })))));
+  body.append(h("p", { class: "muted" }, "Users and roles are set in ADMIN_USERS_FILE (scripts/admin_user.py); the file is re-read when it changes."));
+}
+

@@ -9,8 +9,16 @@ from fastapi.concurrency import run_in_threadpool
 
 from app.api import audit
 from app.api.clients import Client, ClientRegistry
-from app.api.deps import (REJECT_STATUS, app_clients, app_settings, app_store, read_upload, require_scope,
-                          retry_after, use_profile)
+from app.api.deps import (
+    REJECT_STATUS,
+    app_clients,
+    app_settings,
+    app_store,
+    read_upload,
+    require_permission,
+    retry_after,
+    use_profile,
+)
 from app.api.errors import ERROR_RESPONSES, ApiError
 from app.api.models import ExtractResult
 from app.api.store import AuditEvent, JobStore
@@ -33,6 +41,8 @@ def _take_slots(stack: ExitStack, request: Request, client: Client, settings: Se
         if not slots.acquire(blocking=False):
             raise ApiError(503, "busy", message, retry_after(settings))
         stack.callback(slots.release)
+    # the client's extract_concurrent across all replicas (PostgreSQL store)
+    stack.enter_context(state.limiter.sync_slot(client, retry_after(settings)))
 
 
 @router.post("/v1/extract", response_model=ExtractResult, responses=ERROR_RESPONSES,
@@ -46,7 +56,7 @@ async def extract_text(request: Request, file: UploadFile = File(...),
                                                                           "(default: the profile's, normally false)"),
                        profile: str | None = Form(None, description="Processing profile: one of your client's "
                                                                     "(default: its first)"),
-                       client: Client = Depends(require_scope("extract")),
+                       client: Client = Depends(require_permission("extract.run")),
                        settings: Settings = Depends(app_settings), store: JobStore = Depends(app_store),
                        clients: ClientRegistry = Depends(app_clients)):
     state = request.app.state
@@ -55,7 +65,7 @@ async def extract_text(request: Request, file: UploadFile = File(...),
         raise ApiError(403, "forbidden", f"profile {prof.name} returns no text: use POST /v1/documents")
     include_boxes = prof.include_boxes if includeBoxes is None else includeBoxes
     with ExitStack() as slots:  # released when the request ends
-        _take_slots(slots, request, client, settings)
+        await run_in_threadpool(_take_slots, slots, request, client, settings)  # may query PostgreSQL
         data, mime = await read_upload(file, settings)
         t0 = time.perf_counter()
         status, pages = "failed", 0

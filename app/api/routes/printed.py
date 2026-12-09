@@ -9,7 +9,7 @@ encrypted storage, GET /v1/jobs/{id}).
 from fastapi import APIRouter, Depends, File, Form, Header, Request, Response, UploadFile
 
 from app.api.clients import Client, ClientRegistry
-from app.api.deps import app_clients, app_settings, app_store, require_scope, use_profile
+from app.api.deps import app_clients, app_settings, app_store, require_permission, use_profile
 from app.api.errors import ERROR_RESPONSES, ApiError
 from app.api.models import JobCreated
 from app.api.routes.answer import QUESTIONS_HELP, parse_questions
@@ -58,7 +58,8 @@ async def printed_extract_and_answer(
         idempotency_key: str | None = Header(None, alias="Idempotency-Key",
                                              description="Retry-safe uploads: the same key, file and options return "
                                                          "the same job (within RESULT_TTL_S)"),
-        client: Client = Depends(require_scope("documents")), settings: Settings = Depends(app_settings),
+        client: Client = Depends(require_permission("printed_answer.create")),
+        settings: Settings = Depends(app_settings),
         store: JobStore = Depends(app_store), clients: ClientRegistry = Depends(app_clients)):
     if not (settings.answer_enabled and settings.printed_ar_enabled):
         raise ApiError(503, "printed_unavailable", "printed extract-and-answer is disabled on this server")

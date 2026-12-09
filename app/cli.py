@@ -6,6 +6,7 @@
     uv run python -m app.cli download-handwriting-model [--model ID]   # experimental handwriting model (~7.5 GB)
     uv run python -m app.cli download-printed-model [--model ID] [--revision SHA]   # printed Arabic model (~10 GB)
     uv run python -m app.cli audit-ref <externalId>   # the externalIdHash to search the audit trail for
+    uv run python -m app.cli reseal             # re-encrypt stored data with RESULT_ENCRYPTION_KEY (key rotation)
 """
 
 import argparse
@@ -37,7 +38,23 @@ def main(argv: list[str] | None = None) -> int:
     ref_p = sub.add_parser("audit-ref", help="print the externalIdHash of a reference, to search the audit trail "
                                              "(uses RESULT_ENCRYPTION_KEY like the service)")
     ref_p.add_argument("external_id")
+    sub.add_parser("reseal", help="re-encrypt what the PostgreSQL store holds with RESULT_ENCRYPTION_KEY (after a "
+                                  "key rotation; old keys in RESULT_ENCRYPTION_OLD_KEYS)")
     args = parser.parse_args(argv)
+    if args.command == "reseal":
+        from app.api.store import make_store
+
+        settings = get_settings()
+        if settings.job_store != "postgres" or not settings.result_encryption_key:
+            print("reseal needs JOB_STORE=postgres and RESULT_ENCRYPTION_KEY", file=sys.stderr)
+            return 2
+        store = make_store(settings)
+        store.open()
+        try:
+            print(json.dumps(store.reseal_all()))
+        finally:
+            store.close()
+        return 0
 
     if args.command == "audit-ref":
         from app.api.audit import ref_hasher

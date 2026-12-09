@@ -6,6 +6,24 @@ Changes that client systems can see. The API contract is `/v1`, and within it ch
 
 ## Unreleased
 
+### Changed
+- **Retention keeps job records.** `GET /v1/jobs/{id}` for a job whose result was removed by retention
+  (`RESULT_TTL_S`, or your client's / profile's time) now answers **`410 result_expired`** instead of
+  `404 not_found`. Unknown, deleted and other clients' jobs still answer `404`. Clients that treat every non-2xx as
+  "result gone" need no change; clients that test for exactly `404` should also accept `410`.
+- `DELETE /v1/jobs/{id}` removes the result, file name and metadata at once as before; the service now keeps a record
+  without content (status, times) for its audit trail.
+- **Per-endpoint permissions.** The operator can now allow each endpoint separately per API key. Existing keys keep
+  exactly the endpoints they had (the old `documents` / `extract` scopes map to the same endpoints). A key without
+  permission for an endpoint gets `403 forbidden`, as before.
+
+### Added
+- **`POST /v1/jobs/{jobId}/cancel`**: a job not yet taken by a worker fails with error code `cancelled` (its file is
+  deleted, its webhook is sent). A job already processing or finished answers `409 not_cancellable`.
+- New error codes: `429 rate_limited` and `429 quota_exceeded` (only when the operator sets a rate limit or quota for
+  your key; retry after `Retry-After`), `503 api_disabled` (the operator switched an endpoint off), and the failed-job
+  codes `cancelled` and `timeout` (the job took longer than the operator's time limit).
+
 ### Added (experimental)
 - **`POST /v1/handwriting`** reads handwritten Arabic and English. It is **experimental**: it may change or be
   removed while it is evaluated, and the additive-only rule of §14 does not apply to it yet. It is off unless the

@@ -117,7 +117,8 @@ def test_pool_ocrs_pdf_pages_in_parallel_with_same_result(fixtures, settings, en
 
     from app.ocr.engine import OcrPool
 
-    frames = [Image.open(io.BytesIO(fixtures[n])).convert("RGB") for n in ("id_card.png", "invoice.png", "passport.png")]
+    names = ("id_card.png", "invoice.png", "passport.png")
+    frames = [Image.open(io.BytesIO(fixtures[n])).convert("RGB") for n in names]
     buf = io.BytesIO()
     frames[0].save(buf, format="PDF", save_all=True, append_images=frames[1:], resolution=150)
     pdf = buf.getvalue()  # three image-only pages: all OCR'd

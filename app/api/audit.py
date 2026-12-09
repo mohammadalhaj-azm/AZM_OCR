@@ -11,7 +11,10 @@ Events (table `ocr_audit_events` with PostgreSQL; the latest 10 000 in RAM with 
 | job.done / job.failed | processing ended | ms, attempt, result facts (below) / error |
 | job.requeued | its worker died; the job is queued again | reason, attempts |
 | job.fetched | GET /v1/jobs/{id} returned the finished job | status |
-| job.deleted | DELETE /v1/jobs/{id}, or the RESULT_TTL_S purge | by (client / ttl) |
+| job.result_purged | the result TTL removed the job's content (the record stays) | by (ttl) |
+| job.deleted | DELETE /v1/jobs/{id} or the dashboard (content removed, record kept | by (client / admin / |
+| | and marked deleted), or JOB_RECORD_RETENTION_DAYS deleting the record | retention) |
+| job.cancelled | POST /v1/jobs/{id}/cancel or the dashboard: a queued job failed with `cancelled` | by |
 | webhook.delivered / webhook.failed | the callback ended | attempts, reason |
 | extract.done | POST /v1/extract returned text | endpoint, size, sha256, mimeType, ms, result facts |
 | handwriting.done | POST /v1/handwriting (experimental) returned text | endpoint, size, sha256, mimeType, ms, pages, |
@@ -50,7 +53,8 @@ log = logging.getLogger(__name__)
 
 RECEIVED, REPLAYED, STARTED = "job.received", "job.replayed", "job.started"
 DONE, FAILED, REQUEUED = "job.done", "job.failed", "job.requeued"
-FETCHED, DELETED = "job.fetched", "job.deleted"
+FETCHED, DELETED, RESULT_PURGED = "job.fetched", "job.deleted", "job.result_purged"
+CANCELLED = "job.cancelled"
 WEBHOOK_DELIVERED, WEBHOOK_FAILED = "webhook.delivered", "webhook.failed"
 EXTRACT_DONE, REQUEST_ERROR = "extract.done", "request.error"
 HANDWRITING_DONE = "handwriting.done"
@@ -59,12 +63,15 @@ ARBITRATOR_DONE = "arbitrator.done"
 ADMIN_LOGIN, ADMIN_LOGIN_FAILED, ADMIN_LOGOUT = "admin.login", "admin.login_failed", "admin.logout"
 ADMIN_CONFIG_SAVED, ADMIN_KEY_CREATED = "admin.config_saved", "admin.key_created"
 ADMIN_KEY_REVOKED = "admin.key_revoked"
+ADMIN_JOB_CANCELLED, ADMIN_SESSIONS_REVOKED = "admin.job_cancelled", "admin.sessions_revoked"
 ADMIN_SECRET_CREATED, ADMIN_JOB_DELETED, ADMIN_ALERT_ACKED = ("admin.secret_created", "admin.job_deleted",
                                                              "admin.alert_acked")
 ADMIN_EVENTS = frozenset({ADMIN_LOGIN, ADMIN_LOGIN_FAILED, ADMIN_LOGOUT, ADMIN_CONFIG_SAVED, ADMIN_KEY_CREATED,
-                          ADMIN_KEY_REVOKED, ADMIN_SECRET_CREATED, ADMIN_JOB_DELETED, ADMIN_ALERT_ACKED})
-EVENTS = frozenset({RECEIVED, REPLAYED, STARTED, DONE, FAILED, REQUEUED, FETCHED, DELETED, WEBHOOK_DELIVERED,
-                    WEBHOOK_FAILED, EXTRACT_DONE, REQUEST_ERROR, HANDWRITING_DONE, ARBITRATOR_DONE}) | ADMIN_EVENTS
+                          ADMIN_KEY_REVOKED, ADMIN_SECRET_CREATED, ADMIN_JOB_DELETED, ADMIN_ALERT_ACKED,
+                          ADMIN_JOB_CANCELLED, ADMIN_SESSIONS_REVOKED})
+EVENTS = frozenset({RECEIVED, REPLAYED, STARTED, DONE, FAILED, REQUEUED, FETCHED, DELETED, RESULT_PURGED, CANCELLED,
+                    WEBHOOK_DELIVERED, WEBHOOK_FAILED, EXTRACT_DONE, REQUEST_ERROR, HANDWRITING_DONE,
+                    ARBITRATOR_DONE}) | ADMIN_EVENTS
 _REF_CONTEXT = b"ocr-audit-external-id"
 
 
@@ -93,6 +100,33 @@ def collect_fallbacks() -> Iterator[list[str]]:
         yield found
     finally:
         _fallbacks.reset(token)
+
+
+_usage: ContextVar[dict | None] = ContextVar("audit_usage", default=None)
+
+
+@contextmanager
+def collect_usage() -> Iterator[dict]:
+    """Add up the LLM token usage (`usage` of OpenAI-compatible replies) of the code inside: {calls, tokensIn,
+    tokensOut, models}. Recorded with the job (`job.done`/`job.failed` `tokens`) and in the request log."""
+    found: dict = {"calls": 0, "tokensIn": 0, "tokensOut": 0, "models": []}
+    token = _usage.set(found)
+    try:
+        yield found
+    finally:
+        _usage.reset(token)
+
+
+def note_usage(model: str, usage: dict | None) -> None:
+    found = _usage.get()
+    if found is None:
+        return
+    found["calls"] += 1
+    if isinstance(usage, dict):
+        found["tokensIn"] += int(usage.get("prompt_tokens") or 0)
+        found["tokensOut"] += int(usage.get("completion_tokens") or 0)
+    if model not in found["models"]:
+        found["models"].append(model)
 
 
 def note_fallback(stage: str) -> None:

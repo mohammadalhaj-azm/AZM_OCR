@@ -5,7 +5,7 @@ import { h, clear, card, table, select, seg, empty, errorBox, fill } from "../ui
 import { dateTime, time, short } from "../format.js";
 import { eventBadge, eventSummary, docLink } from "./common.js";
 
-const TABS = [["logs", "Logs"], ["audit", "Audit trail"], ["trace", "Trace a request"]];
+const TABS = [["logs", "Logs"], ["requests", "API requests"], ["audit", "Audit trail"], ["trace", "Trace a request"]];
 
 export async function render(root, ctx) {
   const tab = ctx.params.tab || "logs";
@@ -13,6 +13,7 @@ export async function render(root, ctx) {
   const body = h("div", { class: "grid" });
   root.append(body);
   if (tab === "audit") return renderAudit(body, ctx);
+  if (tab === "requests") return renderRequests(body, ctx);
   if (tab === "trace") return renderTrace(body, ctx);
   return renderLogs(body, ctx);
 }
@@ -67,6 +68,40 @@ async function renderLogs(body, ctx) {
   await load();
   const timer = setInterval(() => { if (follow) load().catch(() => {}); }, 3000);
   return () => clearInterval(timer);
+}
+
+async function renderRequests(body, ctx) {
+  const p = ctx.params;
+  const range = ctx.rangePicker("24h", ["1h", "24h", "7d", "30d"]);
+  const f = { client: p.client || "", route: p.route || "", status: p.status || "", requestId: p.requestId || "", kind: p.kind || "" };
+  const apply = (change) => ctx.navigate("logs", { tab: "requests", range, ...f, ...change });
+  const input = (key, placeholder) => h("input", { type: "text", placeholder, value: f[key],
+    onkeydown: (e) => { if (e.key === "Enter") apply({ [key]: e.target.value.trim() }); } });
+  body.append(h("div", { class: "filters" }, input("client", "Client id"), input("route", "Route, e.g. /v1/extract"),
+    input("status", "Status"), input("requestId", "Request id"),
+    select([["", "Any kind"], ["sync", "Synchronous"], ["async", "Asynchronous"], ["status", "Job status"]], f.kind, (v) => apply({ kind: v }))));
+  const res = await api.get("/requests", { ...f, range, limit: 200 });
+  if (ctx.stale()) return;
+  if (!res.enabled) body.append(errorBox("The request log is off (REQUEST_LOG_ENABLED)."));
+  const ms = (v) => (v === null || v === undefined ? "–" : `${v} ms`);
+  body.append(card("By endpoint", table([
+    { key: "route", label: "Endpoint", render: (r) => h("span", { class: "mono" }, `${r.method} ${r.route}`) },
+    { key: "count", label: "Requests", render: (r) => h("span", { class: "num" }, r.count) },
+    { key: "errors", label: "Errors", render: (r) => h("span", { class: "num" }, r.errors) },
+    { key: "p50", label: "p50", render: (r) => ms(r.p50) }, { key: "p95", label: "p95", render: (r) => ms(r.p95) },
+    { key: "p99", label: "p99", render: (r) => ms(r.p99) },
+    { key: "tokensIn", label: "Tokens in / out", render: (r) => `${r.tokensIn} / ${r.tokensOut}` },
+  ], res.routes, { emptyText: "No requests in this range." }), { cls: "flush" }));
+  body.append(card("Latest requests", table([
+    { key: "at", label: "Time", render: (r) => h("span", { class: "nowrap num" }, dateTime(r.at)) },
+    { key: "client_id", label: "Client", render: (r) => r.client_id || h("span", { class: "muted" }, "–") },
+    { key: "route", label: "Endpoint", render: (r) => h("span", { class: "mono" }, `${r.method} ${r.route}`) },
+    { key: "status", label: "Status", render: (r) => h("span", { class: r.status >= 400 ? "level-ERROR" : "" }, r.status, r.error_code ? ` ${r.error_code}` : "") },
+    { key: "duration_ms", label: "Time", render: (r) => ms(r.duration_ms) },
+    { key: "tokens", label: "Tokens", nosort: true, render: (r) => (r.llm_calls ? `${r.tokens_in} / ${r.tokens_out}` : "–") },
+    { key: "ids", label: "Ids", nosort: true, render: (r) => h("div", { class: "chips" }, idLink("requestId", r.request_id), idLink("jobId", r.job_id)) },
+  ], res.items, { emptyText: "No requests match." }), { cls: "flush" }));
+  body.append(h("p", { class: "muted" }, `Route templates, sizes, status and timings only: no document content or file names. ${res.persistent ? "All replicas." : "This replica only (memory store)."}${res.dropped ? ` ${res.dropped} rows could not be stored.` : ""}`));
 }
 
 async function renderAudit(body, ctx) {

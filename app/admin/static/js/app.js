@@ -85,6 +85,7 @@ async function render() {
   const ctx = {
     me: state.me, params, rest, controls,
     isAdmin: state.me?.user?.role === "admin",
+    can: (action) => (state.me?.user?.actions || []).includes(action),
     navigate,
     stale: () => renderId !== state.renderId,
     range: (fallback = "24h") => params.range || store.get(`range-${route.id}`, fallback),

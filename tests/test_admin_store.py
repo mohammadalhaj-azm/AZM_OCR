@@ -102,6 +102,27 @@ def test_documents_statuses_and_filters(stores):
     assert "SECRET_NAME" not in repr(admin.documents())
 
 
+def test_document_content_state_and_storage(stores):
+    jobs, admin = stores
+    kept, expired = _add(jobs), _add(jobs)
+    jobs.purge_finished_before(time.time() + 1)  # both finished jobs' results expire
+    deleted = _add(jobs)
+    jobs.delete(deleted, AuditEvent("job.deleted", "c1", deleted, None, {"by": "client"}), by="client")
+    queued = _add(jobs, status="queued")  # last: _add claims the oldest queued job
+    content = {d["jobId"]: d["content"] for d in admin.documents(limit=50)}
+    assert content[kept] == content[expired] == "expired" and content[queued] == "kept"
+    # PostgreSQL keeps the deleted job's record; the memory store (development) forgets it
+    assert content[deleted] == ("deleted" if admin.persistent else "gone")
+    st = admin.storage()
+    assert st["jobs"]["resultsExpired"] == 2 and st["jobs"]["resultsHeld"] == 1
+    assert st["jobs"]["records"] == (4 if admin.persistent else 3) and st["jobs"]["oldestRecordAt"] is not None
+    assert st["uploads"]["count"] == 1  # the queued job's upload
+    if admin.persistent:
+        assert st["jobs"]["deleted"] == 1
+        assert {"ocr_jobs", "ocr_audit_events"} <= {t["name"] for t in st["tables"]}
+        assert [d["status"] for d in admin.documents(limit=50) if d["jobId"] == deleted] == ["done"]
+
+
 def test_stats_series_and_usage(stores):
     jobs, admin = stores
     _add(jobs, data=facts(ms=1000, timings={"extract": 400, "ocr": 300, "ocrPages": 2, "llm": 600, "total": 1000},

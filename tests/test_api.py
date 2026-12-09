@@ -1,3 +1,4 @@
+import dataclasses
 import json
 import logging
 import os
@@ -160,7 +161,7 @@ def test_results_expire_after_ttl(make_client, fixtures):
     wait_done(c, job_id)
     time.sleep(0.01)
     assert c.app.state.worker.sweep() == 1
-    assert c.get(f"/v1/jobs/{job_id}", headers=H).status_code == 404
+    assert c.get(f"/v1/jobs/{job_id}", headers=H).status_code == 410  # result gone, record kept
 
 
 def test_webhook_is_signed(make_client, fixtures):
@@ -438,7 +439,7 @@ def test_health_probes_when_llm_is_down(make_client):
     assert c.get("/health/live").json() == {"status": "ok"}
     r = c.get("/health/ready")
     assert r.status_code == 200 and r.json()["status"] == "ready"  # /v1/extract still works without the LLM
-    assert r.json()["llm"]["reachable"] is False and r.json()["worker"] == {"alive": True}
+    assert r.json()["llm"]["reachable"] is False and r.json()["worker"] == {"alive": True, "role": "all"}
 
 
 def test_slow_webhook_does_not_block_the_queue(make_client, fixtures):
@@ -813,6 +814,20 @@ def registry(tmp_path, monkeypatch):
     return _write
 
 
+def test_client_retention_applies_unless_the_profile_has_its_own(make_client, fixtures, registry):
+    profiles = {"short": {"result_ttl_s": 5}}
+    c, _ = make_client(**registry(profiles, **{"civil-registry": {"retention": {"result_ttl_s": 86400 * 30},
+                                                                  "profiles": ["default", "short"]}}))
+    store = c.app.state.store
+    plain = upload(c, fixtures["id_card.png"], headers=k(CIVIL_1)).json()["jobId"]
+    short = upload(c, fixtures["id_card.png"], headers=k(CIVIL_1), profile="short").json()["jobId"]
+    ops = upload(c, fixtures["id_card.png"], headers=k(OPS)).json()["jobId"]
+    assert store.get(plain).result_ttl_s == 86400 * 30  # the client's
+    assert store.get(short).result_ttl_s == 5  # the profile's wins
+    assert store.get(ops).result_ttl_s is None  # RESULT_TTL_S
+    assert c.app.state.clients.get("civil-registry").result_ttl_s == 86400 * 30
+
+
 def test_registry_key_rotation_keeps_jobs_and_isolates_clients(make_client, fixtures, registry):
     c, _ = make_client(**registry())
     job_id = upload(c, fixtures["id_card.png"], headers=k(CIVIL_1)).json()["jobId"]
@@ -1028,6 +1043,32 @@ def test_result_stays_ttl_after_the_webhook_settled(tmp_path):
     assert store.get(job.id).webhook["state"] == "delivered"
     assert store.purge_finished_before(time.time() - 3600) == 0  # the receiver gets the full TTL to fetch it
     assert store.purge_finished_before(time.time() + 1) == 1
+
+
+def test_an_expired_result_answers_410_and_keeps_the_record(make_client, fixtures):
+    c, _ = make_client(result_ttl_s=0)
+    job_id = upload(c, fixtures["id_card.png"]).json()["jobId"]
+    wait_done(c, job_id)
+    time.sleep(0.01)
+    assert c.app.state.worker.sweep() == 1
+    r = c.get(f"/v1/jobs/{job_id}", headers=H)
+    assert r.status_code == 410 and r.json()["error"]["code"] == "result_expired"
+    assert c.app.state.store.get(job_id).status == "done"  # the record stays
+    assert c.get(f"/v1/jobs/{job_id}", headers={"X-Api-Key": OTHER_KEY}).status_code == 404  # still not another's
+    assert c.delete(f"/v1/jobs/{job_id}", headers=H).status_code == 204
+    assert c.get(f"/v1/jobs/{job_id}", headers=H).status_code == 404
+
+
+def test_record_retention_runs_in_the_sweep(make_client, fixtures):
+    c, _ = make_client(result_ttl_s=0, job_record_retention_days=1)
+    store = c.app.state.store
+    job_id = upload(c, fixtures["id_card.png"]).json()["jobId"]
+    wait_done(c, job_id)
+    c.app.state.worker.sweep()
+    assert store.get(job_id) is not None  # finished just now: kept
+    store._jobs[job_id] = dataclasses.replace(store._jobs[job_id], finished_at=time.time() - 2 * 86400)
+    c.app.state.worker.sweep()
+    assert store.get(job_id) is None
 
 
 def test_worker_stop_releases_unfinished_jobs(make_client, fixtures):
@@ -1338,7 +1379,7 @@ def test_profile_retention_replaces_result_ttl(make_client, fixtures, registry):
     wait_done(c, normal, headers=k(CIVIL_1))
     time.sleep(0.01)
     assert c.app.state.worker.sweep() == 1  # archive-text keeps results 0 s
-    assert c.get(f"/v1/jobs/{short}", headers=k(CIVIL_1)).status_code == 404
+    assert c.get(f"/v1/jobs/{short}", headers=k(CIVIL_1)).status_code == 410  # expired: record kept
     assert c.get(f"/v1/jobs/{normal}", headers=k(CIVIL_1)).status_code == 200
 
 
@@ -1428,3 +1469,134 @@ def test_example_alert_rules_use_existing_metrics():
     used = {re.sub(r"_(total|bucket|count|sum)$", "", name)  # label values ("...") are not metric names
             for r in alerts for name in re.findall(r"\bocr_[a-z_]+", re.sub(r'"[^"]*"', "", r["expr"]))}
     assert used and used <= families, used - families
+
+
+# --- Per-endpoint permissions (app/api/permissions.py) and limits (app/api/limits.py) --------------------------
+
+def test_permissions_replace_scopes_per_endpoint(make_client, fixtures, registry):
+    c, _ = make_client(**registry(**{"ops": {"permissions": ["documents.create", "jobs.read"]},
+                                     "archive": {"groups": ["sync-processing"]}}))
+    job_id = upload(c, fixtures["id_card.png"], headers=k(OPS)).json()["jobId"]
+    assert c.get(f"/v1/jobs/{job_id}", headers=k(OPS)).status_code == 200
+    r = c.delete(f"/v1/jobs/{job_id}", headers=k(OPS))  # jobs.delete not granted
+    assert r.status_code == 403 and "jobs.delete" in r.json()["error"]["message"]
+    assert extract(c, fixtures["id_card.png"], headers=k(ARCHIVE)).status_code == 200
+    assert upload(c, fixtures["id_card.png"], headers=k(ARCHIVE)).status_code == 403
+    # a legacy client (scopes only) keeps the job endpoints
+    assert c.app.state.clients.get("civil-registry").permissions >= {"jobs.read", "jobs.delete", "documents.create"}
+
+
+def test_unknown_permission_is_a_config_error(make_client, registry):
+    from app.config import ConfigError
+
+    with pytest.raises(ConfigError, match="unknown permission"):
+        make_client(**registry(**{"ops": {"permissions": ["documents.nuke"]}}))
+
+
+def test_every_v1_route_declares_one_permission(make_client):
+    from app.api import permissions
+    from app.api.main import route_permissions
+
+    c, _ = make_client()
+    routes = route_permissions(c.app)
+    assert routes and all(len(found) == 1 for found in routes.values())
+    declared = {key: found[0] for key, found in routes.items()}
+    for p in permissions.PERMISSIONS.values():
+        if p.id == "jobs.cancel" and ("POST", p.path) not in declared:
+            continue  # declared before its endpoint exists
+        assert declared.get((p.method, p.path)) == p.id, p.id
+    assert set(declared.values()) <= set(permissions.PERMISSIONS)
+
+
+def test_disabled_api_answers_503(make_client, fixtures):
+    c, _ = make_client(disabled_apis="extract.run")
+    r = extract(c, fixtures["id_card.png"])
+    assert r.status_code == 503 and r.json()["error"]["code"] == "api_disabled"
+    assert upload(c, fixtures["id_card.png"]).status_code == 202
+
+
+def test_rate_limit_and_quota(make_client, fixtures, registry):
+    c, _ = make_client(**registry(**{"archive": {"limits": {"rate_per_minute": 3}},
+                                     "ops": {"limits": {"quota_per_day": 1}}}))
+    codes = [extract(c, fixtures["id_card.png"], headers=k(ARCHIVE)).status_code for _ in range(4)]
+    assert codes[:3] == [200, 200, 200] and codes[3] == 429
+    r = extract(c, fixtures["id_card.png"], headers=k(ARCHIVE))
+    assert r.json()["error"]["code"] == "rate_limited" and int(r.headers["Retry-After"]) >= 1
+    job_id = upload(c, fixtures["id_card.png"], headers=k(OPS)).json()["jobId"]
+    r = upload(c, fixtures["id_card.png"], headers=k(OPS))
+    assert r.status_code == 429 and r.json()["error"]["code"] == "quota_exceeded"
+    assert c.get(f"/v1/jobs/{job_id}", headers=k(OPS)).status_code == 200  # polling isn't billable
+    assert c.app.state.limiter.usage("ops")["day"] == 1  # the refused upload didn't count
+
+
+def test_request_log_has_one_row_per_request_without_content(make_client, fixtures):
+    c, _ = make_client()
+    job_id = upload(c, fixtures["id_card.png"]).json()["jobId"]
+    wait_done(c, job_id)
+    extract(c, fixtures["id_card.png"])
+    c.get("/v1/jobs/" + "0" * 32, headers=H)  # 404
+    rows = c.app.state.request_log.query(0)
+    routes = {(r["method"], r["route"], r["status"]) for r in rows}
+    assert ("POST", "/v1/documents", 202) in routes and ("POST", "/v1/extract", 200) in routes
+    assert ("GET", "/v1/jobs/{job_id}", 404) in routes
+    up = next(r for r in rows if r["route"] == "/v1/documents")
+    assert up["job_id"] == job_id and up["kind"] == "async" and up["permission"] == "documents.create"
+    assert up["bytes_in"] and up["duration_ms"] >= 0
+    assert "doc.png" not in json.dumps(rows)  # no file names
+    stats = {r["route"]: r for r in c.app.state.request_log.stats(0)}
+    assert stats["/v1/jobs/{job_id}"]["errors"] >= 1 and stats["/v1/extract"]["p95"] is not None
+
+
+def test_llm_token_usage_is_collected():
+    from app.api import audit
+
+    with audit.collect_usage() as usage:
+        audit.note_usage("qwen", {"prompt_tokens": 10, "completion_tokens": 3})
+        audit.note_usage("qwen", None)
+    assert usage == {"calls": 2, "tokensIn": 10, "tokensOut": 3, "models": ["qwen"]}
+    audit.note_usage("qwen", {"prompt_tokens": 1})  # outside a collector: ignored
+
+
+def test_cancel_endpoint(make_client, fixtures):
+    c, _ = make_client()
+    job_id = upload(c, fixtures["id_card.png"]).json()["jobId"]
+    wait_done(c, job_id)
+    r = c.post(f"/v1/jobs/{job_id}/cancel", headers=H)
+    assert r.status_code == 409 and r.json()["error"]["code"] == "not_cancellable"
+    assert c.post(f"/v1/jobs/{job_id}/cancel", headers={"X-Api-Key": OTHER_KEY}).status_code == 404
+    store = c.app.state.store
+    from app.api.store import Job
+
+    queued = store.add(Job(id="q" * 32, owner=c.app.state.clients.lookup(KEY).id, filename="x", size=1), b"x")
+    store._queue.queue.clear()  # keep it queued: no worker sees it
+    r = c.post(f"/v1/jobs/{queued.id}/cancel", headers=H)
+    assert r.status_code == 200 and r.json()["error"]["code"] == "cancelled"
+
+
+def test_job_over_its_time_limit_fails_with_timeout(make_client, fixtures):
+    import threading as th
+
+    release = th.Event()
+
+    def slow(data, filename, svc, **kw):
+        release.wait(10)
+        return {"pages": []}
+
+    c, _ = make_client(analyze_fn=slow, job_max_runtime_s=1)
+    job_id = upload(c, fixtures["id_card.png"]).json()["jobId"]
+    worker = c.app.state.worker
+    assert wait_for(lambda: worker.active())
+    time.sleep(1.1)
+    assert worker.enforce_deadline() == [job_id]
+    body = c.get(f"/v1/jobs/{job_id}", headers=H).json()
+    assert body["status"] == "failed" and body["error"]["code"] == "timeout"
+    release.set()  # the late result is discarded
+    time.sleep(0.3)
+    assert c.get(f"/v1/jobs/{job_id}", headers=H).json()["error"]["code"] == "timeout"
+
+
+def test_api_role_needs_postgres(make_client):
+    from app.config import ConfigError
+
+    with pytest.raises(ConfigError, match="SERVICE_ROLE=api"):
+        make_client(service_role="api")

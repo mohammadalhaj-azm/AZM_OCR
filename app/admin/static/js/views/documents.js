@@ -7,6 +7,10 @@ import { eventBadge, eventSummary } from "./common.js";
 
 const STATUSES = [["", "Any status"], ["done", "Done"], ["failed", "Failed"], ["processing", "Processing"],
   ["queued", "Queued"], ["rejected", "Rejected"], ["deleted", "Deleted before finishing"]];
+const CONTENT = { kept: ["Kept", "good"], expired: ["Expired", "neutral"], deleted: ["Deleted", "neutral"],
+  gone: ["Record removed", "neutral"] };
+const contentBadge = (c) => badge(...(CONTENT[c] || [c, "neutral"]), { title: "Result content: kept, removed by "
+  + "retention (expired), deleted by the client or an admin, or the whole job record removed" });
 const KINDS = [["", "Any source"], ["job", "Async job (/v1/documents)"], ["extract", "Sync extract (/v1/extract)"],
   ["rejected", "Rejected upload"]];
 
@@ -43,6 +47,7 @@ export async function render(root, ctx) {
     { key: "pages", label: "Pages", cls: "r", render: (r) => (r.pages ?? dash) },
     { key: "docType", label: "Result", render: (r) => (r.docType ? `${DOC_TYPE_LABELS[r.docType] || r.docType} · ${num(r.confidence * 100, 0)}%`
       : r.errorCode ? h("span", { class: "level-ERROR" }, r.errorCode) : r.kind === "extract" ? "text only" : dash) },
+    { key: "content", label: "Content", render: (r) => (r.content ? contentBadge(r.content) : dash) },
     { key: "ms", label: "Duration", cls: "r", render: (r) => ms(r.ms) },
     { key: "size", label: "Size", cls: "r", render: (r) => bytes(r.size) },
     { key: "id", label: "Id", render: (r) => h("span", { class: "mono muted", title: r.id }, short(r.jobId || r.id, 10)) },
@@ -125,9 +130,19 @@ async function openDetail(id, ctx, onClose) {
   body.append(h("div", { class: "filters" }, statusBadge(doc.status || d.job?.status),
     d.active ? badge(`now: ${d.active.stage}`, "info") : null,
     doc.requestId ? h("a", { href: `#/logs?tab=trace&requestId=${encodeURIComponent(doc.requestId)}` }, "Trace request") : null,
-    ctx.isAdmin && d.job ? h("button", { class: "btn sm danger", type: "button", onclick: async () => {
-      if (!await confirm("Delete this job?", "The job and its result are deleted now (the audit trail keeps the record). "
-        + "The client can no longer fetch the result.", { okText: "Delete", danger: true })) return;
+    ctx.can("jobs.write") && d.job?.status === "queued" ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+      if (!await confirm("Cancel this job?", "It is not processed: it fails with error code cancelled, its file is "
+        + "deleted and the client's webhook (if any) is sent.", { okText: "Cancel job", danger: true })) return;
+      try {
+        await api.post(`/documents/${encodeURIComponent(id)}/cancel`);
+        toast("Job cancelled", id, "good");
+        closeDrawer();
+      } catch (e) { toast("Cancel failed", e.message, "critical"); }
+    } }, "Cancel job") : null,
+    ctx.can("jobs.write") && d.job ? h("button", { class: "btn sm danger", type: "button", onclick: async () => {
+      if (!await confirm("Delete this job?", "Its result, file name and metadata are deleted now; a record without "
+        + "content stays (marked deleted) and the audit trail keeps the history. The client can no longer fetch the "
+        + "result. This can't be undone.", { okText: "Delete", danger: true })) return;
       try {
         await api.del(`/documents/${encodeURIComponent(id)}`);
         toast("Job deleted", id, "good");
@@ -160,7 +175,8 @@ async function openDetail(id, ctx, onClose) {
   if (d.job) {
     body.append(card("Job (live)", kv([
       ["Status", d.job.status], ["Attempts", d.job.attempts], ["Webhook", d.job.callback ? `${d.job.webhook?.state || "pending"} (${d.job.webhook?.attempts ?? 0} attempts)` : "none"],
-      ["Result kept", d.job.resultTtlS ? `${d.job.resultTtlS} s (profile)` : "RESULT_TTL_S"],
+      ["Result kept", d.job.resultTtlS !== null && d.job.resultTtlS !== undefined ? `${d.job.resultTtlS} s (profile or client)` : "RESULT_TTL_S"],
+      ["Result", d.job.resultPurgedAt ? `expired ${dateTime(d.job.resultPurgedAt)} (record kept)` : "held"],
       ["Error", d.job.error ? `${d.job.error.code}: ${d.job.error.message}` : dash],
     ])));
     if (d.job.status === "failed") {

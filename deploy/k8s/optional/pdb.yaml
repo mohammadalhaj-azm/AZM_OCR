@@ -1,0 +1,10 @@
+# Keep at least one API pod while nodes are drained (audit S10). Not deployed: see README.md.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: azm-ocr-platform
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: azm-ocr-platform

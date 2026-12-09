@@ -1,6 +1,7 @@
 """Admin dashboard (app/admin): authentication, every endpoint on real requests, privacy, live configuration,
 alerts, logs and resource sampling. Uses the memory job store (tests/test_admin_store.py covers PostgreSQL)."""
 
+import json
 import logging
 import os
 import time
@@ -111,7 +112,9 @@ def test_login_session_logout(make_admin):
     cookie = c.cookies.get("ocr_admin")
     assert cookie and "alice" not in cookie  # signed payload, base64
     me = c.get("/admin/api/me").json()
-    assert me["user"] == {"username": "alice", "name": "Alice", "role": "admin"} and me["persistent"] is False
+    assert me["user"] == {"username": "alice", "name": "Alice", "role": "admin",
+                          "actions": ["alerts.ack", "clients.write", "config.write", "jobs.write", "security.write"]}
+    assert me["persistent"] is False
     page = c.get("/admin")
     assert page.status_code == 200 and "<script type=\"module\"" in page.text
     assert "script-src 'self'" in page.headers["content-security-policy"] and page.headers["x-frame-options"] == "DENY"
@@ -137,7 +140,7 @@ def test_csrf_and_roles(make_admin):
     login(c, "victor", VIEWER_PW)
     assert c.get("/admin/api/overview").status_code == 200
     r = c.put("/admin/api/config/settings", json={"patch": {"ocr_dpi": 200}}, headers=A)
-    assert r.status_code == 403 and "admin role" in r.json()["error"]["message"]
+    assert r.status_code == 403 and "may not do this" in r.json()["error"]["message"]
     login(c)
     assert c.put("/admin/api/config/settings", json={"patch": {"ocr_dpi": 200}}).status_code == 403
     assert c.put("/admin/api/config/settings", json={"patch": {"ocr_dpi": 200}},
@@ -237,6 +240,31 @@ def test_admin_deletes_a_job(make_admin):
     deleted = [e for e in c.app.state.store.audit_events(job_id=job) if e["event"] == "job.deleted"]
     assert deleted[0]["data"] == {"by": "admin", "actor": "alice"}
     assert c.get(f"/admin/api/documents/{job}").json()["document"]["status"] == "done"  # history outlives the job
+
+
+def test_retention_view_and_client_retention(make_admin):
+    c, _ = make_admin(registry=True, result_ttl_s=0)
+    job = upload(c, "one.png", key=CLIENT_KEY).json()["jobId"]
+    wait_jobs(c, 1)
+    time.sleep(0.01)
+    c.app.state.worker.sweep()  # result expired, record kept
+    login(c, "victor", VIEWER_PW)
+    r = c.get("/admin/api/retention").json()
+    assert r["policies"]["resultTtlS"] == 0 and r["policies"]["jobRecordRetentionDays"] == 0
+    assert r["storage"]["jobs"]["records"] == 1 and r["storage"]["jobs"]["resultsExpired"] == 1
+    docs = c.get("/admin/api/documents").json()["items"]
+    assert [(d["jobId"], d["content"]) for d in docs] == [(job, "expired")]
+    assert c.get(f"/admin/api/documents/{job}").json()["job"]["resultPurgedAt"] is not None
+    assert c.put("/admin/api/config/clients/civil", json={"client": {"name": "Civil"}}, headers=A).status_code == 403
+    login(c)
+    saved = c.put("/admin/api/config/clients/civil", headers=A, json={"client": {
+        "name": "Civil", "profiles": ["default", "text-only"], "retention": {"result_ttl_s": 7200}}})
+    assert saved.status_code == 200, saved.text
+    assert c.app.state.clients.get("civil").result_ttl_s == 7200
+    assert c.get("/admin/api/retention").json()["clients"] == [{"id": "civil", "name": "Civil", "resultTtlS": 7200}]
+    bad = c.put("/admin/api/config/clients/civil", headers=A, json={"client": {"name": "Civil",
+                                                                              "retention": {"result_ttl_s": -1}}})
+    assert bad.status_code == 422
 
 
 def test_openapi_unchanged_by_the_dashboard(make_admin, tmp_path):
@@ -512,3 +540,29 @@ def test_session_cookie_secure_flag(tmp_path, environment, setting, secure):
     s = Settings(_env_file=None, environment=environment, admin_users_file=str(users),
                  admin_session_secret="s" * 32, admin_cookie_secure=setting)
     assert AdminAuth(s).cookie_kwargs()["secure"] is secure
+
+
+def test_roles_limit_what_each_user_may_change(make_admin, tmp_path):
+    users = tmp_path / "admins.yaml"
+    write_users(users)
+    data = yaml.safe_load(users.read_text(encoding="utf-8"))
+    data["admins"]["olga"] = {"name": "Olga", "role": "operator", "password_scrypt": hash_password(VIEWER_PW)}
+    data["admins"]["sam"] = {"name": "Sam", "role": "security-admin", "password_scrypt": hash_password(VIEWER_PW)}
+    users.write_text(yaml.safe_dump(data), encoding="utf-8")
+    c, _ = make_admin()
+    login(c, "olga", VIEWER_PW)
+    assert c.get("/admin/api/me").json()["user"]["actions"] == ["alerts.ack", "jobs.write"]
+    r = c.put("/admin/api/config/settings", json={"settings": {"max_pages": 50}}, headers=A)
+    assert r.status_code == 403 and "config.write" in r.json()["error"]["message"]
+    assert c.post("/admin/api/users/alice/sessions/revoke", headers=A).status_code == 403
+    # a security-admin ends alice's sessions; alice's old cookie stops working
+    alice = TestClient(c.app)
+    login(alice)
+    assert alice.get("/admin/api/me").status_code == 200
+    login(c, "sam", VIEWER_PW)
+    time.sleep(1.1)  # session times have 1 s resolution
+    assert c.post("/admin/api/users/alice/sessions/revoke", headers=A).status_code == 200
+    assert alice.get("/admin/api/me").status_code == 401
+    users_view = c.get("/admin/api/users").json()
+    assert {u["username"] for u in users_view["users"]} >= {"alice", "olga", "sam"}
+    assert "password" not in json.dumps(users_view) and "scrypt" not in json.dumps(users_view)

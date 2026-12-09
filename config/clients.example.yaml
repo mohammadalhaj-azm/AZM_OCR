@@ -43,7 +43,15 @@ clients:
       retry_window_s: 172800            # optional: retry for 48 h instead of WEBHOOK_RETRY_WINDOW_S
     limits:                             # optional, on top of the global MAX_QUEUED_JOBS / EXTRACT_MAX_CONCURRENT
       max_queued_jobs: 30
-      extract_concurrent: 1
+      extract_concurrent: 1             # across all replicas with the postgres store
+      # rate_per_minute: 120              # 429 rate_limited
+      # quota_per_day: 5000               # processing requests per UTC day; 429 quota_exceeded
+      # quota_per_month: 100000
+    # Per-endpoint permissions (app/api/permissions.py). Without permissions/groups, `scopes` decide as before.
+    # permissions: [documents.create, jobs.read, jobs.delete, jobs.cancel]
+    # groups: [sync-processing]             # async-processing | sync-processing | jobs
+    retention:                          # optional: keep this client's results 7 days (instead of RESULT_TTL_S);
+      result_ttl_s: 604800              # a profile's result_ttl_s still wins. The job record stays either way.
     enabled: true                       # false: its keys get 401 and its webhooks stop
 
   document-archive:

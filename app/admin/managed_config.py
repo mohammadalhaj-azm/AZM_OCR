@@ -30,7 +30,8 @@ from app.detection.rules import MANAGED_PREFIX, load_rules_text, managed_rules, 
 log = logging.getLogger("app.admin")
 SETTINGS, REGISTRY, RULES = "settings", "registry", "rules:"
 SECRETS = {"llm_api_key", "llm_vision_api_key", "printed_ar_api_key", "handwriting_api_key", "api_keys",
-           "database_url", "result_encryption_key", "webhook_secret", "admin_session_secret"}
+           "database_url", "result_encryption_key", "result_encryption_old_keys",
+           "webhook_secret", "admin_session_secret"}
 
 # key: (group, mode, min, max). mode: live (applied at once) or restart. Every other setting is read-only here.
 G_OCR, G_MODELS, G_DETECT, G_LIMITS, G_RETENTION, G_WEBHOOKS, G_MONITOR, G_SERVICE = (
@@ -60,11 +61,17 @@ EDITABLE: dict[str, tuple[str, str, float | None, float | None]] = {
     "llm_skip_confidence": (G_DETECT, "live", 0, 1),
     # Limits & queue
     "max_queued_jobs": (G_LIMITS, "live", 0, 10 ** 6), "extract_max_pages": (G_LIMITS, "live", 1, 10000),
+    "disabled_apis": (G_LIMITS, "live", None, None),
     "retry_after_s": (G_LIMITS, "live", 1, 3600), "max_wait_s": (G_LIMITS, "live", 0, 3600),
     "job_stale_s": (G_LIMITS, "live", 10, 86400), "job_max_attempts": (G_LIMITS, "live", 1, 100),
+    "job_max_runtime_s": (G_LIMITS, "live", 0, 7 * 86400),
+    "llm_breaker_failures": (G_MODELS, "restart", 0, 1000), "llm_breaker_open_s": (G_MODELS, "restart", 1, 3600),
     "worker_threads": (G_LIMITS, "restart", 1, 64), "extract_max_concurrent": (G_LIMITS, "restart", 1, 64),
     # Retention
     "result_ttl_s": (G_RETENTION, "live", 0, 10 ** 8), "audit_retention_days": (G_RETENTION, "live", 0, 36500),
+    "job_record_retention_days": (G_RETENTION, "live", 0, 36500),
+    "request_log_retention_days": (G_RETENTION, "live", 0, 3650),
+    "request_log_enabled": (G_MONITOR, "live", None, None),
     "log_retention_days": (G_RETENTION, "live", 1, 3650), "sample_retention_h": (G_RETENTION, "live", 1, 24 * 90),
     # Webhooks
     "webhook_retries": (G_WEBHOOKS, "live", 0, 1000), "webhook_backoff_s": (G_WEBHOOKS, "live", 0, 3600),
@@ -116,6 +123,11 @@ def validate_overrides(base: Settings, overrides: dict) -> dict:
             raise ConfigError(f"{key} can't be empty")
         if key == "ocr_device" and not re.fullmatch(OCR_DEVICE_PATTERN, v):
             raise ConfigError("ocr_device must be empty (automatic), cpu, gpu or gpu:N")
+        if key == "disabled_apis":
+            from app.api.permissions import PERMISSIONS
+
+            if bad := [p for p in (x.strip() for x in v.split(",")) if p and p not in PERMISSIONS]:
+                raise ConfigError(f"disabled_apis: unknown permission(s) {', '.join(bad)}")
         clean[key] = _json(v)
     if "llm_extra_body" in clean and clean["llm_extra_body"]:
         import json

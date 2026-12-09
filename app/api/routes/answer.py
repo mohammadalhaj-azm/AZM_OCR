@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, File, Form, Header, Request, Response, U
 
 from app.answer import TASK, AnswerOptions
 from app.api.clients import Client, ClientRegistry
-from app.api.deps import app_clients, app_settings, app_store, require_scope, use_profile
+from app.api.deps import app_clients, app_settings, app_store, require_permission, use_profile
 from app.api.errors import ERROR_RESPONSES, ApiError
 from app.api.models import JobCreated
 from app.api.routes.documents import MAX_EXTERNAL_ID, MAX_METADATA_BYTES, queue_job
@@ -80,7 +80,7 @@ async def extract_and_answer(
         idempotency_key: str | None = Header(None, alias="Idempotency-Key",
                                              description="Retry-safe uploads: the same key, file and options return "
                                                          "the same job (within RESULT_TTL_S)"),
-        client: Client = Depends(require_scope("documents")), settings: Settings = Depends(app_settings),
+        client: Client = Depends(require_permission("answer.create")), settings: Settings = Depends(app_settings),
         store: JobStore = Depends(app_store), clients: ClientRegistry = Depends(app_clients)):
     if not settings.answer_enabled:
         raise ApiError(503, "answer_unavailable", "extract-and-answer is disabled on this server")

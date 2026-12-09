@@ -30,7 +30,7 @@ export async function render(root, ctx) {
         render: (a) => duration((a.resolvedAt || Date.now() / 1000) - a.startedAt) },
       { key: "state", label: "State", render: (a) => h("div", null, statusBadge(a.state),
         a.ackedBy ? h("div", { class: "muted" }, `by ${a.ackedBy}`) : null) },
-      { key: "action", label: "", nosort: true, render: (a) => (ctx.isAdmin && a.state === "firing" ? h("button", {
+      { key: "action", label: "", nosort: true, render: (a) => (ctx.can("alerts.ack") && a.state === "firing" ? h("button", {
         class: "btn sm", type: "button", onclick: async (e) => {
           e.stopPropagation();
           try { await api.post(`/alerts/${a.id}/ack`); toast("Acknowledged", a.title, "good"); load(); } catch (err) { toast("Failed", err.message, "critical"); }

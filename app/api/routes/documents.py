@@ -11,7 +11,7 @@ from fastapi.concurrency import run_in_threadpool
 
 from app.api import audit, webhook
 from app.api.clients import Client, ClientRegistry
-from app.api.deps import app_clients, app_settings, app_store, read_upload, require_scope, retry_after, use_profile
+from app.api.deps import app_clients, app_settings, app_store, read_upload, require_permission, retry_after, use_profile
 from app.api.errors import ERROR_RESPONSES, ApiError
 from app.api.models import JobCreated
 from app.api.store import AuditEvent, IdempotencyConflict, Job, JobStore
@@ -43,7 +43,8 @@ async def upload(request: Request, response: Response, file: UploadFile = File(.
                  idempotency_key: str | None = Header(None, alias="Idempotency-Key",
                                                       description="Retry-safe uploads: the same key returns "
                                                                   "the same job (within RESULT_TTL_S)"),
-                 client: Client = Depends(require_scope("documents")), settings: Settings = Depends(app_settings),
+                 client: Client = Depends(require_permission("documents.create")),
+        settings: Settings = Depends(app_settings),
                  store: JobStore = Depends(app_store), clients: ClientRegistry = Depends(app_clients)):
     prof = use_profile(clients, client, profile)
     return await queue_job(request, response, file, client, settings, store, prof, callbackUrl, externalId, metadata,
@@ -85,6 +86,7 @@ async def queue_job(request: Request, response: Response, file: UploadFile, clie
         log.info("job replayed job=%s client=%s req=%s", job.id, owner, request.state.request_id)
         await run_in_threadpool(audit.record_safely, store, AuditEvent(
             audit.REPLAYED, owner, job.id, request.state.request_id, {"sha256": sha}), request.app.state.metrics)
+        request.state.job_id = job.id  # for the request log
         return {"jobId": job.id}
 
     known = await run_in_threadpool(store.get_idempotent, owner, idempotency_key) if idempotency_key else None
@@ -116,7 +118,9 @@ async def queue_job(request: Request, response: Response, file: UploadFile, clie
     options.update(task_options or {})
     job = Job(id=uuid.uuid4().hex, owner=owner, filename=file.filename or "", size=len(data),
               callback_url=callbackUrl, external_id=externalId, metadata=meta, request_id=rid,
-              options=options or None, result_ttl_s=prof.result_ttl_s)
+              options=options or None,
+              # retention of the result: the profile's, else the client's, else RESULT_TTL_S (None)
+              result_ttl_s=prof.result_ttl_s if prof.result_ttl_s is not None else client.result_ttl_s)
     facts = {"endpoint": endpoint, **audit.file_facts(data, mime, sha), "callback": bool(callbackUrl),
              "includeBoxes": include_boxes, "idempotent": idempotency_key is not None, "profile": prof.name,
              **(task_facts or {})}
@@ -131,4 +135,5 @@ async def queue_job(request: Request, response: Response, file: UploadFile, clie
     if stored.id != job.id:  # a concurrent request with the same key won
         return await replay(stored, sha)
     log.info("job queued job=%s client=%s bytes=%d req=%s", job.id, owner, job.size, rid)
+    request.state.job_id = job.id  # for the request log
     return {"jobId": job.id}

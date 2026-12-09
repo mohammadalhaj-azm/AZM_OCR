@@ -104,7 +104,7 @@ export const DOC_TYPE_LABELS = {
 export const EVENT_LABELS = {
   "job.received": "Received", "job.replayed": "Replayed (idempotent)", "job.started": "Processing started",
   "job.done": "Completed", "job.failed": "Failed", "job.requeued": "Re-queued", "job.fetched": "Result fetched",
-  "job.deleted": "Deleted", "webhook.delivered": "Webhook delivered", "webhook.failed": "Webhook given up",
+  "job.deleted": "Deleted", "job.result_purged": "Result expired (retention)", "webhook.delivered": "Webhook delivered", "webhook.failed": "Webhook given up",
   "extract.done": "Text extracted (sync)", "request.error": "Request rejected",
   "admin.login": "Admin login", "admin.login_failed": "Admin login failed", "admin.logout": "Admin logout",
   "admin.config_saved": "Configuration saved", "admin.key_created": "API key created",

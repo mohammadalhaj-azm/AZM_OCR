@@ -15,7 +15,15 @@ from fastapi.concurrency import run_in_threadpool
 
 from app.api import audit
 from app.api.clients import Client, ClientRegistry
-from app.api.deps import REJECT_STATUS, app_clients, app_settings, app_store, read_upload, require_scope, use_profile
+from app.api.deps import (
+    REJECT_STATUS,
+    app_clients,
+    app_settings,
+    app_store,
+    read_upload,
+    require_permission,
+    use_profile,
+)
 from app.api.errors import ERROR_RESPONSES, ApiError
 from app.api.models import ArbitratorEligibilityResult
 from app.api.routes.extract import _take_slots
@@ -51,7 +59,8 @@ def _facts(result: dict) -> dict:
 async def arbitrator_eligibility(
         request: Request, file: UploadFile = File(...),
         profile: str | None = Form(None, description="Processing profile: one of your client's (default: its first)"),
-        client: Client = Depends(require_scope("extract")), settings: Settings = Depends(app_settings),
+        client: Client = Depends(require_permission("arbitrator.eligibility")),
+        settings: Settings = Depends(app_settings),
         store: JobStore = Depends(app_store), clients: ClientRegistry = Depends(app_clients)):
     state = request.app.state
     if not (settings.printed_ar_enabled and settings.llm_enabled):
@@ -60,7 +69,7 @@ async def arbitrator_eligibility(
     if not prof.return_text:  # the reason and evidence quote the document
         raise ApiError(403, "forbidden", f"profile {prof.name} returns no text")
     with ExitStack() as slots:  # released when the request ends
-        _take_slots(slots, request, client, settings)
+        await run_in_threadpool(_take_slots, slots, request, client, settings)  # may query PostgreSQL
         data, mime = await read_upload(file, settings)
         t0 = time.perf_counter()
         status, pages = "failed", 0

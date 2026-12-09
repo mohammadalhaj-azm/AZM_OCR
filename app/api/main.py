@@ -20,11 +20,13 @@ from app import __version__, logs
 from app.api import audit, errors, middleware, webhook
 from app.api.clients import load_clients
 from app.api.deps import max_request_bytes
+from app.api.limits import Limiter
 from app.api.metrics import Metrics
+from app.api.requestlog import RequestLog
 from app.api.routes import answer, arbitrator, documents, extract, handwriting, health, jobs, printed
 from app.api.store import JobStore, make_store
 from app.api.worker import AnalyzeFn, Worker
-from app.config import Settings, get_settings
+from app.config import ConfigError, Settings, get_settings
 from app.handwriting import HandwritingService
 from app.pipeline import Services, analyze
 from app.printed import PrintedService
@@ -51,6 +53,8 @@ def create_app(settings: Settings | None = None, services: Any = None, analyze_f
     apply_offline_env()
     logs.configure(settings.log_format, settings.log_level)
     store = store or make_store(settings)
+    if settings.service_role == "api" and settings.job_store != "postgres":
+        raise ConfigError("SERVICE_ROLE=api needs JOB_STORE=postgres (a separate worker must see the jobs)")
     # Experimental handwriting OCR: its own service, separate from the pipeline (ConfigError when misconfigured)
     hw = handwriting_service or HandwritingService(settings)
     # Experimental printed Arabic OCR (Nuqta), used by printed extract-and-answer (ConfigError when misconfigured)
@@ -87,9 +91,15 @@ def create_app(settings: Settings | None = None, services: Any = None, analyze_f
         client = httpx.Client(timeout=settings.webhook_timeout_s, transport=webhook_transport)
         dispatcher = webhook.Dispatcher(store, client, clients, settings, metrics)  # sends due webhooks from the store
         worker = Worker(settings, store, analyze_fn, svc, dispatcher, metrics)
+        worker.limiter = app.state.limiter
+        app.state.request_log.instance = worker.worker_id
+        app.state.request_log.start()
         app.state.services, app.state.worker, app.state.dispatcher = svc, worker, dispatcher
-        dispatcher.start()
-        worker.start()
+        if settings.service_role != "api":  # api: requests only; worker replicas process jobs and send webhooks
+            dispatcher.start()
+            worker.start()
+        else:
+            log.info("service role api: no job worker and no webhook dispatcher in this process")
         if hw.enabled and settings.handwriting_warmup:
             threading.Thread(target=hw.warmup, name="handwriting-warmup", daemon=True).start()
         if pr.enabled and settings.printed_ar_warmup:
@@ -100,6 +110,7 @@ def create_app(settings: Settings | None = None, services: Any = None, analyze_f
         if admin is not None:
             admin.stop()
         worker.stop()  # unfinished jobs go back to the queue
+        app.state.request_log.stop()  # writes what is still queued
         dispatcher.stop()  # pending webhooks stay in the store
         client.close()
         hw.close()
@@ -115,6 +126,8 @@ def create_app(settings: Settings | None = None, services: Any = None, analyze_f
     app.state.handwriting = hw
     app.state.printed = pr
     app.state.ref_hash = audit.ref_hasher(settings)  # externalId -> its hash in the audit trail
+    app.state.limiter = Limiter(store)  # per-client rate limits, quotas and cluster-wide sync slots
+    app.state.request_log = RequestLog(store, settings)  # one row per /v1 request (dashboard)
     app.state.extract_slots = threading.BoundedSemaphore(max(1, settings.extract_max_concurrent))
     app.state.client_extract_slots = {c.id: threading.BoundedSemaphore(c.extract_concurrent)
                                       for c in clients.clients if c.extract_concurrent}
@@ -135,11 +148,46 @@ def create_app(settings: Settings | None = None, services: Any = None, analyze_f
     app.include_router(printed.status_router)
     if settings.metrics_enabled:
         app.include_router(health.metrics_router)
+    _check_permissions(app)
     if admin is not None:
         from app.admin import install
 
         install(app, admin)
     return app
+
+
+def api_routes(routes) -> list:
+    """Every APIRoute, also inside included routers (FastAPI keeps those nested)."""
+    from fastapi.routing import APIRoute
+
+    out = []
+    for route in routes:
+        if isinstance(route, APIRoute):
+            out.append(route)
+        elif getattr(route, "original_router", None) is not None:
+            out.extend(api_routes(route.original_router.routes))
+    return out
+
+
+def route_permissions(app: FastAPI) -> dict[tuple[str, str], list[str]]:
+    """(method, path) of every /v1 route -> the permissions it declares."""
+    out = {}
+    for route in api_routes(app.routes):
+        if route.path.startswith("/v1/"):
+            found = [d.call.permission for d in route.dependant.dependencies if hasattr(d.call, "permission")]
+            for method in route.methods:
+                out[(method, route.path)] = found
+    return out
+
+
+def _check_permissions(app: FastAPI) -> None:
+    """Every /v1 endpoint must declare exactly one permission (app/api/permissions.py)."""
+    routes = route_permissions(app)
+    if not routes:
+        raise RuntimeError("no /v1 routes found: the permission check can't see them")
+    for (method, path), found in routes.items():
+        if len(found) != 1:
+            raise RuntimeError(f"{method} {path} must declare exactly one permission (require_permission)")
 
 
 app = create_app()

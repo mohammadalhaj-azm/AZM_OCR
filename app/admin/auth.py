@@ -3,12 +3,14 @@
     admins:
       alice:                                  # the user name (1-64 of a-z 0-9 . _ -)
         name: "Alice Admin"
-        role: admin                           # admin: may change things; viewer: read-only
+        role: admin                           # see ROLES: admin, operator, client-admin, config-admin,
+                                              # security-admin, viewer (read-only)
         password_scrypt: "scrypt$16384$8$1$<salt>$<hash>"   # uv run python scripts/admin_user.py hash
 
 The file holds no secrets (like CLIENTS_FILE), and it is re-read when it changes: removing a user or changing a role
 takes effect on the next request. Sessions are HMAC-signed with ADMIN_SESSION_SECRET (shared by all replicas) and
-expire after ADMIN_SESSION_HOURS. Changing a user's password hash ends that user's sessions.
+expire after ADMIN_SESSION_HOURS. Changing a user's password hash ends that user's sessions, and so does "Sign out
+everywhere" in the dashboard (a security-admin can do it for any user; stored, so every replica applies it).
 
 CSRF: the cookie is SameSite=Strict, and every request that changes something must also send `X-Admin-Request: 1`
 (a header a cross-site form can't set) and, if the browser sends one, an Origin of this host.
@@ -38,7 +40,18 @@ from app.config import ConfigError, Settings
 log = logging.getLogger("app.admin")
 COOKIE = "ocr_admin"
 USER_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
-Role = Literal["admin", "viewer"]
+Role = Literal["admin", "operator", "client-admin", "config-admin", "security-admin", "viewer"]
+# What each role may change (every role may read). Routes check one action each (`require_action`).
+ACTIONS = ("jobs.write", "alerts.ack", "clients.write", "config.write", "security.write")
+ROLES: dict[str, frozenset[str]] = {
+    "admin": frozenset(ACTIONS),
+    "operator": frozenset({"jobs.write", "alerts.ack"}),  # delete / cancel / retry jobs, acknowledge alerts
+    "client-admin": frozenset({"clients.write"}),  # clients, API keys, permissions, limits, webhook secrets
+    "config-admin": frozenset({"config.write"}),  # settings, profiles, rules, restoring versions
+    "security-admin": frozenset({"security.write"}),  # ending other users' sessions
+    "viewer": frozenset(),
+}
+REVOCATIONS = "admin-sessions"  # config kind holding {username: revoked-at epoch}
 SCRYPT_N, SCRYPT_R, SCRYPT_P = 2 ** 14, 8, 1
 FAILURES_BEFORE_DELAY = 5
 MAX_LOCK_S = 900
@@ -87,8 +100,12 @@ class AdminUser:
     def can_write(self) -> bool:
         return self.role == "admin"
 
+    @property
+    def actions(self) -> frozenset[str]:
+        return ROLES.get(self.role, frozenset())
+
     def public(self) -> dict:
-        return {"username": self.username, "name": self.name, "role": self.role}
+        return {"username": self.username, "name": self.name, "role": self.role, "actions": sorted(self.actions)}
 
     def __repr__(self) -> str:  # never the hash
         return f"AdminUser({self.username!r}, role={self.role!r})"
@@ -150,6 +167,28 @@ class AdminAuth:
         self._mtime = self._stat()
         self._lock = threading.Lock()
         self.throttle = Throttle()
+        self.store = None  # the admin store, for session revocations (set by the admin runtime)
+        self._revoked: tuple[float, dict[str, float]] = (0.0, {})
+
+    def revoked(self) -> dict[str, float]:
+        """{username: sessions issued before this epoch are invalid}, re-read from the store every 5 s."""
+        at, data = self._revoked
+        if self.store is None or time.monotonic() - at < 5:
+            return data
+        try:
+            latest = self.store.config_latest(REVOCATIONS)
+            data = dict((latest or {}).get("content") or {})
+        except Exception as e:  # noqa: BLE001 - keep the previous list while the database is away
+            log.warning("session revocations not readable error=%s", type(e).__name__)
+        self._revoked = (time.monotonic(), data)
+        return data
+
+    def revoke(self, username: str, actor: str) -> None:
+        """End every session of `username` issued until now, on every replica."""
+        data = dict(self.revoked())
+        data[username] = time.time()
+        self.store.config_save(REVOCATIONS, data, actor, f"sessions of {username} ended")
+        self._revoked = (time.monotonic(), data)
 
     def _stat(self) -> float:
         try:
@@ -203,6 +242,8 @@ class AdminAuth:
             return None
         user = self.users().get(data.get("u"))
         if user is None or data.get("exp", 0) < time.time() or data.get("pw") != self._pw_tag(user):
+            return None
+        if data.get("iat", 0) <= self.revoked().get(user.username, 0):
             return None
         return user
 
@@ -260,7 +301,20 @@ def check_csrf(request: Request) -> None:
 
 
 def admin_user(user: AdminUser = Depends(current_user)) -> AdminUser:
-    """Dependency: a logged-in user with the admin role (403 for viewers)."""
+    """Dependency: a logged-in user with the admin role (403 for every other role)."""
     if not user.can_write:
         raise ApiError(403, "forbidden", "this needs the admin role")
     return user
+
+
+def require_action(action: str):
+    """Dependency: a logged-in user whose role may do `action` (ROLES), else 403."""
+    if action not in ACTIONS:
+        raise ValueError(f"unknown admin action {action}")
+
+    def check(user: AdminUser = Depends(current_user)) -> AdminUser:
+        if action not in user.actions:
+            raise ApiError(403, "forbidden", f"your role ({user.role}) may not do this ({action})")
+        return user
+
+    return check

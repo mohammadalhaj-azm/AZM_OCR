@@ -12,7 +12,7 @@ from fastapi.concurrency import run_in_threadpool
 
 from app.api import audit
 from app.api.clients import Client
-from app.api.deps import REJECT_STATUS, app_settings, app_store, read_upload, require_scope, retry_after
+from app.api.deps import REJECT_STATUS, app_settings, app_store, read_upload, require_permission, retry_after
 from app.api.errors import ERROR_RESPONSES, ApiError
 from app.api.models import HandwritingResult
 from app.api.store import AuditEvent, JobStore
@@ -46,7 +46,7 @@ def _facts(result: dict) -> dict:
                          "`/v1/extract`, and may change while it is evaluated. The file is processed in memory "
                          "only.")
 async def handwriting(request: Request, file: UploadFile = File(...),
-                      client: Client = Depends(require_scope("extract")),
+                      client: Client = Depends(require_permission("handwriting.run")),
                       settings: Settings = Depends(app_settings), store: JobStore = Depends(app_store),
                       service: HandwritingService = Depends(app_handwriting)):
     if not service.enabled:
