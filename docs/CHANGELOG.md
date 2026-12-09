@@ -25,6 +25,11 @@ Changes that client systems can see. The API contract is `/v1`, and within it ch
   codes `cancelled` and `timeout` (the job took longer than the operator's time limit).
 
 ### Added (experimental)
+- **`POST /v1/arbitrator/eligibility`**: arbitration case documents themselves (appointment letters, awards, court
+  rulings appointing an arbitrator, tribunal minutes) now count as `relevant`, also with anonymised names; before, the
+  model treated them as "not a CV". New fields `confidence` (0.05-0.95, computed by the service from the verified
+  evidence, `null` for `insufficient_information`) and `confidenceLevel` (`high` / `medium` / `low`), and the warning
+  `evidence_conflict` (a `not_relevant` decision whose own verified quotes mention arbitration).
 - **`POST /v1/handwriting`** reads handwritten Arabic and English. It is **experimental**: it may change or be
   removed while it is evaluated, and the additive-only rule of §14 does not apply to it yet. It is off unless the
   operator turns it on (`503 handwriting_unavailable` otherwise), needs the `extract` scope, and has its own result

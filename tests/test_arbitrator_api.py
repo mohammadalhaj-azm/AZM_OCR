@@ -48,6 +48,7 @@ def test_relevant_with_verified_evidence(arb_client):
     assert body["evidence"] == [{"page": 1, "quote": "محكم معتمد لدى مركز التحكيم التجاري", "verified": True}]
     assert body["processing"]["llm"] == "qwen3:8b" and body["processing"]["printed"]["used"] is True
     assert body["file"]["pages"] == 1 and "warnings" not in body
+    assert body["confidence"] == 0.7 and body["confidenceLevel"] == "medium"  # one verified arbitration quote
     assert server.names() == ["arbitrator_relevance"]
     user = server.calls[0]["body"]["messages"][1]["content"]
     assert "[Page 1]" in user and "١٢ قضية" in user  # Nuqta's reading is what the model gets
@@ -64,6 +65,7 @@ def test_not_relevant(arb_client):
     c, _ = arb_client(engine=FakeEngine(ocr(PRINTED)), server=server)
     body = post(c).json()
     assert body["isRelevant"] is False and body["status"] == "not_relevant" and body["evidence"] == []
+    assert body["confidence"] == 0.7 and body["confidenceLevel"] == "medium" and "warnings" not in body
 
 
 def test_model_says_insufficient(arb_client):
@@ -71,6 +73,7 @@ def test_model_says_insufficient(arb_client):
     c, _ = arb_client(server=server)
     body = post(c).json()
     assert body["isRelevant"] is False and body["status"] == "insufficient_information"
+    assert body["confidence"] is None and body["confidenceLevel"] is None
 
 
 def test_unverified_evidence_is_not_trusted(arb_client):
@@ -100,6 +103,7 @@ def test_nuqta_down(arb_client):
     c, server = arb_client(nuqta=StubNuqta(error=DOWN))
     body = post(c).json()  # default PRINTED_AR_FALLBACK: PaddleOCR's reading, flagged
     assert body["warnings"] == ["printed_ar_unavailable"] and server.names() == ["arbitrator_relevance"]
+    assert body["confidence"] == 0.5 and body["confidenceLevel"] == "medium"  # 0.7 - 0.2 for the weaker reading
     c, _ = arb_client(nuqta=StubNuqta(error=DOWN), printed_ar_fallback="fail")
     r = post(c)
     assert r.status_code == 503 and r.json()["error"]["code"] == "printed_ar_unavailable"
@@ -124,3 +128,48 @@ def test_document_text_is_never_logged(arb_client, caplog):
     with caplog.at_level("INFO"):
         assert post(c).status_code == 200
     assert not any("التحكيم" in rec.getMessage() for rec in caplog.records)
+
+
+# --- Arbitration case documents (not CVs) and the computed confidence ---------------------------------------------
+# PaddleOCR's and Nuqta's reading of minutes appointing a tribunal chairman, with anonymised names (as in real,
+# redacted samples)
+MINUTES = [("إشارة لقضية التحكيم بين كلّ من", 0.95), ("الدكتور: محكم ١ محكماً عن الطرف الأول", 0.94),
+           ("رئيساً لهيئة التحكيم في القضية", 0.93)]
+NUQTA_MINUTES = "\n".join(text for text, _ in MINUTES)
+MINUTES_QUOTES = [{"page": 1, "quote": "إشارة لقضية التحكيم"}, {"page": 1, "quote": "محكم ١ محكماً عن الطرف الأول"},
+                  {"page": 1, "quote": "رئيساً لهيئة التحكيم"}]
+
+
+def test_the_prompt_accepts_arbitration_case_documents():
+    from app.arbitrator.prompts import RELEVANCE_PROMPT
+
+    for kind in ("خطاب تعيين محكم", "صك حكم تحكيم", "قرار تحكيم نهائي", "حكم محكمة بتعيين محكم", "هيئة التحكيم"):
+        assert kind in RELEVANCE_PROMPT
+    assert "does NOT need to be a CV" in RELEVANCE_PROMPT and "anonymised" in RELEVANCE_PROMPT
+    assert "usually a CV" not in RELEVANCE_PROMPT
+
+
+def test_case_document_with_three_verified_quotes_is_high(arb_client):
+    server = FakeLlmServer(arbitrator_relevance=reply(evidence=MINUTES_QUOTES,
+                                                      reason="Minutes appointing a tribunal chairman."))
+    c, _ = arb_client(engine=FakeEngine(ocr(MINUTES)), nuqta=StubNuqta(NUQTA_MINUTES), server=server)
+    body = post(c).json()
+    assert body["status"] == "relevant" and all(e["verified"] for e in body["evidence"])
+    assert body["confidence"] == 0.9 and body["confidenceLevel"] == "high"
+
+
+def test_not_relevant_against_its_own_arbitration_evidence_is_flagged(arb_client):
+    server = FakeLlmServer(arbitrator_relevance=reply("not_relevant", "Not a CV.", MINUTES_QUOTES[1:2]))
+    c, _ = arb_client(engine=FakeEngine(ocr(MINUTES)), nuqta=StubNuqta(NUQTA_MINUTES), server=server)
+    body = post(c).json()
+    assert body["status"] == "not_relevant"  # the service never decides in the model's place
+    assert body["warnings"] == ["evidence_conflict"] and body["confidence"] == 0.3 and body["confidenceLevel"] == "low"
+
+
+def test_court_is_not_an_arbitration_term():
+    from app.arbitrator.service import mentions_arbitration
+
+    assert mentions_arbitration("محكماً عن الطرف الأول") and mentions_arbitration("فإن على المحكمين")
+    assert mentions_arbitration("Sole arbitrator") and mentions_arbitration("هيئة التحكيم")
+    assert not mentions_arbitration("محكمة الاستئناف بمنطقة مكة") and not mentions_arbitration("بالمحكمة")
+
