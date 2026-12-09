@@ -1,0 +1,14 @@
+# Strategic-merge patch: the existing Deployment serves requests only (SERVICE_ROLE=api); jobs and webhooks run in
+# worker.yaml. Not deployed: see README.md.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: azm-ocr-platform
+spec:
+  template:
+    spec:
+      containers:
+        - name: azm-ocr-platform
+          env:
+            - name: SERVICE_ROLE
+              value: api

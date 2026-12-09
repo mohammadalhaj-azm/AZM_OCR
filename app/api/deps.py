@@ -1,4 +1,4 @@
-"""Shared FastAPI dependencies and helpers: authentication, scopes, job ownership, upload reading.
+"""Shared FastAPI dependencies and helpers: authentication, permissions, job ownership, upload reading.
 
 Everything per-app (settings, store, clients, metrics, services) lives on `request.app.state`, set by `create_app`.
 """
@@ -9,7 +9,8 @@ from collections.abc import Callable
 from fastapi import Depends, Request, UploadFile
 from fastapi.security import APIKeyHeader
 
-from app.api.clients import Client, ClientRegistry, Scope
+from app.api import permissions as perms
+from app.api.clients import Client, ClientRegistry
 from app.api.errors import ApiError
 from app.api.store import Job, JobStore
 from app.config import Settings
@@ -52,12 +53,29 @@ def require_client(request: Request, key: str | None = Depends(api_key_header),
     return client
 
 
-def require_scope(scope: Scope) -> Callable[..., Client]:
-    """Dependency: the authenticated client, which must have `scope` (403 otherwise)."""
-    def check(client: Client = Depends(require_client)) -> Client:
-        if scope not in client.scopes:
-            raise ApiError(403, "forbidden", f"this API key may not use the {scope} endpoint")
+def disabled_apis(settings: Settings) -> set[str]:
+    return {p.strip() for p in settings.disabled_apis.split(",") if p.strip()}
+
+
+def require_permission(permission: str) -> Callable[..., Client]:
+    """Dependency: the authenticated client, which must have `permission` (403 otherwise); 503 `api_disabled` when
+    the endpoint is switched off for everyone (DISABLED_APIS); 429 over the client's rate limit or quota. Every /v1
+    route has one (checked by create_app)."""
+    if permission not in perms.PERMISSIONS:
+        raise ValueError(f"unknown permission {permission}")
+
+    def check(request: Request, client: Client = Depends(require_client)) -> Client:
+        request.state.permission = permission  # for the request log
+        if permission in disabled_apis(request.app.state.settings):
+            raise ApiError(503, "api_disabled", "this endpoint is switched off on this server")
+        if permission not in client.permissions:
+            raise ApiError(403, "forbidden", f"this API key may not use this endpoint (permission {permission})")
+        limiter = getattr(request.app.state, "limiter", None)
+        if limiter is not None:
+            limiter.check(client, perms.PERMISSIONS[permission])  # 429 when over the client's rate or quota
         return client
+
+    check.permission = permission
     return check
 
 

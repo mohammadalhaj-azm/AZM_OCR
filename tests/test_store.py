@@ -14,7 +14,7 @@ import uuid
 import pytest
 
 from app.api.sealer import Sealer, SealError
-from app.api.store import WORKER_LOST, IdempotencyConflict, InMemoryJobStore, Job
+from app.api.store import WORKER_LOST, AuditEvent, IdempotencyConflict, InMemoryJobStore, Job
 
 PG_URL = os.environ.get("TEST_DATABASE_URL", "")
 KEY = base64.b64encode(b"k" * 32).decode()
@@ -26,7 +26,7 @@ def _drop_tables():
     with psycopg.connect(PG_URL, autocommit=True) as conn:
         conn.execute("DROP TABLE IF EXISTS ocr_idempotency_keys, ocr_job_uploads, ocr_jobs, ocr_audit_events, "
                      "ocr_schema_migrations, ocr_instance_samples, ocr_alerts, ocr_log_records, ocr_config_versions, "
-                     "ocr_client_secrets CASCADE")
+                     "ocr_client_secrets, ocr_rate_counters, ocr_sync_slots, ocr_request_log CASCADE")
 
 
 def pg_store(sealer=None):
@@ -95,11 +95,33 @@ def test_count_queued_per_owner(store):
     assert claimed.id == a1.id and store.count_queued_for("a") == 1 and store.count_queued_for("nobody") == 0
 
 
-def test_purge(store):
-    job = store.add(new_job(), b"abc")
+def test_purge_removes_the_content_and_keeps_the_record(store):
+    job = store.add(new_job(external_id="ext", metadata={"a": 1}, options={"answer": {"questions": ["q"]}}), b"abc",
+                    ("key-1", "sha-a"))
     store.claim(1, "w")
-    store.finish(job.id, "w", status="done", finished_at=time.time() - 100)
-    assert store.purge_finished_before(time.time() - 50) == 1 and store.get(job.id) is None
+    store.finish(job.id, "w", status="done", result={"fullText": "نص"}, finished_at=time.time() - 100)
+    assert store.purge_finished_before(time.time() - 50) == 1
+    kept = store.get(job.id)
+    assert kept is not None and kept.status == "done" and kept.owner == "o1" and kept.size == 3
+    assert kept.result is None and kept.filename == "" and kept.external_id is None and kept.metadata is None
+    assert kept.options is None and kept.result_purged_at is not None and kept.finished_at is not None
+    assert store.get_idempotent("o1", "key-1") is None  # the key expires with the result
+    assert store.purge_finished_before(time.time()) == 0  # purged once
+    assert store.counts()["done"] == 0  # counts are of jobs whose content is held
+
+
+def test_record_retention_deletes_old_records(store):
+    old, recent = store.add(new_job(), b"x"), store.add(new_job(), b"x")
+    store.claim(1, "w")
+    store.claim(1, "w")
+    store.finish(old.id, "w", status="done", finished_at=time.time() - 10 * 86400)
+    store.finish(recent.id, "w", status="failed", finished_at=time.time() - 3600)
+    queued = store.add(new_job(), b"x")
+    store.purge_finished_before(time.time() - 60)
+    assert store.purge_records_before(time.time() - 86400) == 1
+    assert store.get(old.id) is None and store.get(recent.id) is not None and store.get(queued.id) is not None
+    assert [e["data"] for e in store.audit_events(job_id=old.id) if e["event"] == "job.deleted"] == [
+        {"by": "retention"}]
 
 
 def test_concurrent_claims_never_share_a_job(store):
@@ -132,7 +154,7 @@ def test_audit_events_follow_the_job_lifecycle(store):
                  finished_at=time.time() - 100)
     assert store.purge_finished_before(time.time() - 50) == 1
     events = store.audit_events(client_id="c1")
-    assert [e["event"] for e in events] == ["job.received", "job.started", "job.done", "job.deleted"]
+    assert [e["event"] for e in events] == ["job.received", "job.started", "job.done", "job.result_purged"]
     assert [e["id"] for e in events] == sorted(e["id"] for e in events)  # oldest first
     assert all(e["requestId"] == "req-1" for e in events)
     assert events[1]["jobId"] == job.id and events[1]["data"] == {"attempt": 1, "worker": "w1"}
@@ -209,7 +231,7 @@ def test_purge_spares_pending_and_recently_settled_webhooks(store):
     store.webhook_attempted(settled.id, settled.webhook_delivery_id, state="failed", attempts=3, next_at=None)
     assert store.purge_finished_before(time.time() - 3600) == 0  # finished long ago, but notified only now / not yet
     assert store.get(pending.id) is not None and store.get(settled.id) is not None
-    assert store.purge_finished_before(time.time() + 1) == 1 and store.get(settled.id) is None
+    assert store.purge_finished_before(time.time() + 1) == 1 and store.get(settled.id).result_purged_at is not None
 
 
 # --- PostgreSQL only -----------------------------------------------------------------------------------------
@@ -481,7 +503,8 @@ def test_a_job_keeps_its_own_retention(store):
         store.finish(job.id, "w", status="done", finished_at=time.time() - 1000)
     assert store.get(long_.id).result_ttl_s == 100_000
     assert store.purge_finished_before(time.time() - 500) == 2  # short (10 s) and default (500 s) expired
-    assert store.get(long_.id) is not None and store.get(short.id) is None and store.get(default.id) is None
+    assert store.get(long_.id).result_purged_at is None
+    assert store.get(short.id).result_purged_at is not None and store.get(default.id).result_purged_at is not None
 
 
 def test_ages_of_the_oldest_queued_and_processing_jobs(store):
@@ -492,3 +515,157 @@ def test_ages_of_the_oldest_queued_and_processing_jobs(store):
     time.sleep(0.3)
     ages = store.ages()
     assert 0.25 <= ages["queued"] < 30 and 0.25 <= ages["processing"] < 30
+
+
+@pg_only
+def test_pg_delete_keeps_a_record_without_content():
+    import psycopg
+
+    from app.api.store import AuditEvent
+
+    _drop_tables()
+    s = pg_store()
+    s.open()
+    try:
+        done = s.add(new_job(), b"abc", ("key-1", "sha-a"))
+        s.claim(1, "w1")
+        s.finish(done.id, "w1", status="done", result={"fullText": "secret"}, finished_at=time.time())
+        queued = s.add(new_job(), b"xyz")
+        assert s.delete(done.id, AuditEvent("job.deleted", "o1", done.id, None, {"by": "client"})).id == done.id
+        assert s.delete(queued.id, by="admin:alice").id == queued.id
+        assert s.get(done.id) is None and s.get(queued.id) is None and s.read_upload(queued.id) is None
+        assert s.delete(done.id) is None  # already deleted
+        assert s.update(done.id, status="failed") is None
+        assert s.get_idempotent("o1", "key-1") is None
+        assert s.claim(0.1, "w1") is None  # the deleted queued job is never processed
+        assert s.counts() == {"queued": 0, "processing": 0, "done": 0, "failed": 0}
+        with psycopg.connect(PG_URL) as conn:
+            rows = {r[0]: r[1:] for r in conn.execute(
+                "SELECT id, status, result IS NULL, private IS NULL, deleted_by, error->>'code', "
+                "finished_at IS NOT NULL FROM ocr_jobs").fetchall()}
+        assert rows[done.id] == ("done", True, True, "client", None, True)
+        assert rows[queued.id] == ("failed", True, True, "admin:alice", "deleted", True)
+        assert s.purge_records_before(time.time() + 1) == 2  # record retention removes deleted records too
+    finally:
+        s.close()
+
+
+@pg_only
+def test_pg_a_worker_finishing_a_deleted_job_changes_nothing():
+    _drop_tables()
+    s = pg_store()
+    s.open()
+    try:
+        job = s.add(new_job(), b"abc")
+        s.claim(1, "w1")
+        s.delete(job.id)
+        assert s.finish(job.id, "w1", status="done", result={"fullText": "late"}, finished_at=time.time()) is None
+        assert s.get(job.id) is None
+    finally:
+        s.close()
+
+
+def test_sealer_key_rotation():
+    old, new = base64.b64encode(b"o" * 32).decode(), base64.b64encode(b"n" * 32).decode()
+    blob = Sealer(old).seal(b"secret", "job:result")
+    rotated = Sealer(new, old)
+    assert rotated.open(blob, "job:result") == b"secret"  # old data still opens
+    with pytest.raises(SealError):
+        Sealer(new).open(blob, "job:result")  # not without the old key
+    fresh = rotated.reseal(blob, "job:result")
+    assert Sealer(new).open(fresh, "job:result") == b"secret" and rotated.reseal(fresh, "job:result") is None
+    assert rotated.reseal(Sealer().seal(b"plain", "a"), "a") is not None  # plain data gets encrypted
+    assert Sealer().reseal(blob, "job:result") is None  # no key: nothing to do
+
+
+@pg_only
+def test_pg_reseal_all_moves_everything_to_the_new_key():
+    old, new = base64.b64encode(b"o" * 32).decode(), base64.b64encode(b"n" * 32).decode()
+    _drop_tables()
+    s = pg_store(Sealer(old))
+    s.open()
+    try:
+        done = s.add(new_job(), b"abc")
+        s.claim(1, "w")
+        s.finish(done.id, "w", status="done", result={"t": 1}, finished_at=time.time())
+        queued = s.add(new_job(), b"xyz")
+    finally:
+        s.close()
+    s = pg_store(Sealer(new, old))
+    s.open()
+    try:
+        assert s.reseal_all() == {"jobs": 2, "uploads": 1, "client_secrets": 0}
+        assert s.reseal_all() == {"jobs": 0, "uploads": 0, "client_secrets": 0}
+    finally:
+        s.close()
+    s = pg_store(Sealer(new))  # the old key is gone
+    s.open()
+    try:
+        assert s.get(done.id).result == {"t": 1} and s.read_upload(queued.id) == b"xyz"
+    finally:
+        s.close()
+
+
+@pg_only
+def test_pg_request_log_and_limits_are_shared():
+    import types
+
+    from app.api.clients import Client
+    from app.api.errors import ApiError
+    from app.api.limits import Limiter
+    from app.api.permissions import PERMISSIONS
+    from app.api.requestlog import RequestLog
+
+    _drop_tables()
+    s = pg_store()
+    s.open()
+    try:
+        settings = types.SimpleNamespace(request_log_enabled=True, request_log_retention_days=30)
+        rl = RequestLog(s, settings, "i1")
+        for status, ms in ((200, 10), (200, 30), (500, 90)):
+            rl.add({"request_id": "r", "client_id": "c1", "method": "POST", "route": "/v1/extract",
+                    "status": status, "duration_ms": ms, "tokens_in": 5, "tokens_out": 1, "llm_calls": 1})
+        assert rl.flush() == 3
+        assert len(RequestLog(s, settings).query(0, client_id="c1")) == 3  # another replica sees them
+        (st,) = rl.stats(0)
+        assert st["count"] == 3 and st["errors"] == 1 and st["p50"] == 30 and st["tokensIn"] == 15
+        # two limiters on one database share the counters (two replicas)
+        client = Client(id="c1", name="c1", rate_per_minute=2, quota_per_day=5)
+        a, b = Limiter(s), Limiter(s)
+        a.check(client, PERMISSIONS["extract.run"])
+        b.check(client, PERMISSIONS["extract.run"])
+        with pytest.raises(ApiError) as e:
+            a.check(client, PERMISSIONS["extract.run"])
+        assert e.value.status_code == 429 and e.value.code == "rate_limited"
+        assert b.usage("c1") == {"minute": 2, "day": 2, "month": 0}  # the refused one didn't count
+        slots = Client(id="c2", name="c2", extract_concurrent=1)
+        with a.sync_slot(slots, {}):
+            with pytest.raises(ApiError) as e, b.sync_slot(slots, {}):
+                pass
+            assert e.value.status_code == 503
+        with b.sync_slot(slots, {}):  # released
+            pass
+    finally:
+        s.close()
+
+
+def test_cancel_only_a_queued_job(store):
+    hooked = store.add(new_job(callback_url="http://hooks.internal/x"), b"abc")
+    store.claim(1, "w")  # the oldest (hooked) is now processing
+    queued = store.add(new_job(callback_url="http://hooks.internal/y"), b"xyz")
+    assert store.cancel(hooked.id, AuditEvent("job.cancelled", "o1", hooked.id, None, {"by": "client"})) is None
+    done = store.cancel(queued.id, AuditEvent("job.cancelled", "o1", queued.id, None, {"by": "client"}))
+    assert done.status == "failed" and done.error["code"] == "cancelled"
+    assert done.webhook == {"state": "pending", "attempts": 0} and store.read_upload(queued.id) is None
+    assert store.cancel(queued.id) is None  # not queued any more
+    assert store.claim(0.2, "w") is None  # never processed
+
+
+def test_fair_claim_prefers_the_client_with_less_work(store):
+    if isinstance(store, InMemoryJobStore):
+        pytest.skip("the memory store (one process, development) claims in arrival order")
+    a1, a2 = store.add(new_job(owner="a"), b"1"), store.add(new_job(owner="a"), b"2")
+    b1 = store.add(new_job(owner="b"), b"3")
+    assert store.claim(1, "w").id == a1.id  # oldest first while nobody is processing
+    assert store.claim(1, "w").id == b1.id  # then b, which has nothing in processing, before a's second job
+    assert store.claim(1, "w").id == a2.id

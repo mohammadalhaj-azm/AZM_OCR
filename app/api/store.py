@@ -6,8 +6,13 @@ Choose with JOB_STORE=memory|postgres.
 
 Audit events (see app/api/audit.py) of a job's lifecycle are written by the store itself, together with the state
 change they describe (in one transaction with PostgreSQL): received (`add`), started (`claim`), done/failed
-(`finish`), requeued/failed (`requeue_stale`, `release`), deleted (`delete`, `purge_finished_before`),
-webhook delivered/failed (`webhook_attempted`).
+(`finish`), requeued/failed (`requeue_stale`, `release`), deleted (`delete`, `purge_records_before`),
+result purged (`purge_finished_before`), webhook delivered/failed (`webhook_attempted`).
+
+Retention (PostgreSQL): a finished job's content (result, file name, caller metadata, options) is removed after its
+result TTL, but its record (status, timestamps, error, client, size) stays until JOB_RECORD_RETENTION_DAYS (0 = never).
+A deleted job (DELETE /v1/jobs, the dashboard) loses its content at once and keeps a record marked deleted; `get`
+no longer returns it. The memory store (development) forgets deleted jobs completely.
 
 Webhooks use the job row as an outbox: a due delivery has `webhook_next_at` set, any process's dispatcher claims it
 (`claim_webhooks`), and the outcome is written back (`webhook_attempted`). See app/api/webhook.py.
@@ -19,6 +24,7 @@ import queue
 import tempfile
 import threading
 import time
+import uuid
 from abc import ABC, abstractmethod
 from collections import deque
 from dataclasses import dataclass, field, replace
@@ -28,6 +34,8 @@ from typing import Literal
 Status = Literal["queued", "processing", "done", "failed"]
 FINAL = ("done", "failed")
 WORKER_LOST = {"code": "worker_lost", "message": "processing was interrupted too often"}
+DELETED_ERROR = {"code": "deleted", "message": "the job was deleted before it finished"}
+CANCELLED_ERROR = {"code": "cancelled", "message": "the job was cancelled before processing started"}
 MEMORY_AUDIT_EVENTS = 10_000  # the memory store (development) keeps only the latest events
 
 
@@ -54,6 +62,7 @@ class Job:
     webhook_delivery_id: str | None = None  # the same for every attempt, also across restarts (receivers dedupe)
     webhook_next_at: float | None = None  # the next attempt is due; None = nothing pending
     webhook_settled_at: float | None = None  # delivered or given up: the result is kept RESULT_TTL_S after this
+    result_purged_at: float | None = None  # the content was removed by retention; the record stays
 
 
 @dataclass(frozen=True)
@@ -110,8 +119,16 @@ class JobStore(ABC):
         Reaching done/failed also deletes the upload. `audit` is recorded only when the job was updated."""
 
     @abstractmethod
-    def delete(self, job_id: str, audit: AuditEvent | None = None) -> Job | None:
-        """Delete the job, its upload and its idempotency key. `audit` is recorded only if the job existed."""
+    def cancel(self, job_id: str, audit: AuditEvent | None = None) -> Job | None:
+        """A queued job fails with `cancelled` before any worker takes it: its upload goes, its webhook (if any) is
+        scheduled. None if the job isn't queued (any more). Records `audit` (`job.cancelled`)."""
+
+    @abstractmethod
+    def delete(self, job_id: str, audit: AuditEvent | None = None, by: str = "client") -> Job | None:
+        """Delete the job's content, upload and idempotency key now (a queued or processing job fails with `deleted`
+        and is not processed). The record stays, marked deleted by `by` (client, admin:<user>), until record
+        retention; `get` no longer returns it. Returns the job as it was, None if it didn't exist (or was already
+        deleted). `audit` is recorded only if the job existed."""
 
     @abstractmethod
     def claim(self, timeout: float, worker_id: str) -> Job | None:
@@ -139,9 +156,15 @@ class JobStore(ABC):
 
     @abstractmethod
     def purge_finished_before(self, cutoff: float, now: float | None = None) -> int:
-        """Delete jobs finished before `cutoff` (unix time), except those with a webhook still pending or settled
-        after `cutoff`; records `job.deleted` {by: ttl}. Returns how many. A job with its own `result_ttl_s` uses
-        `now - result_ttl_s` as its cutoff instead (`now`: default the current time)."""
+        """Remove the content (result, file name, externalId, metadata, options) and idempotency key of jobs finished
+        before `cutoff` (unix time), except those with a webhook still pending or settled after `cutoff`. The record
+        stays, with `result_purged_at` set; records `job.result_purged` {by: ttl}. Returns how many. A job with its
+        own `result_ttl_s` uses `now - result_ttl_s` as its cutoff instead (`now`: default the current time)."""
+
+    @abstractmethod
+    def purge_records_before(self, cutoff: float) -> int:
+        """Delete the records of jobs finished (or deleted) before `cutoff` (unix time), except those with a webhook
+        still pending; records `job.deleted` {by: retention}. Returns how many."""
 
     # --- webhook outbox ------------------------------------------------------------------------------------------
     @abstractmethod
@@ -268,7 +291,23 @@ class InMemoryJobStore(JobStore):
             self._idem = {k: v for k, v in self._idem.items() if v[0] != job_id}
         return job
 
-    def delete(self, job_id: str, audit: AuditEvent | None = None) -> Job | None:
+    def cancel(self, job_id: str, audit: AuditEvent | None = None) -> Job | None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None or job.status != "queued":
+                return None
+            now = time.time()
+            changes = {"status": "failed", "error": CANCELLED_ERROR, "finished_at": now}
+            if job.callback_url:
+                changes.update(webhook={"state": "pending", "attempts": 0}, webhook_delivery_id=uuid.uuid4().hex,
+                               webhook_next_at=now)
+            job = self._update_locked(job_id, changes)
+            if audit:
+                self._record_locked(audit)
+        self.delete_upload(job_id)
+        return job
+
+    def delete(self, job_id: str, audit: AuditEvent | None = None, by: str = "client") -> Job | None:
         with self._lock:
             job = self._forget(job_id)
             if job is not None and audit:
@@ -313,10 +352,23 @@ class InMemoryJobStore(JobStore):
                     and (j.webhook_settled_at is None or j.webhook_settled_at < limit))
 
         with self._lock:
-            old = [j for j in self._jobs.values() if expired(j)]
+            old = [j for j in self._jobs.values() if j.result_purged_at is None and expired(j)]
+            for job in old:
+                self._jobs[job.id] = replace(job, result=None, filename="", external_id=None, metadata=None,
+                                             options=None, result_purged_at=now)
+                self._idem = {k: v for k, v in self._idem.items() if v[0] != job.id}
+                self._record_locked(AuditEvent("job.result_purged", job.owner, job.id, job.request_id,
+                                               {"by": "ttl"}))
+            return len(old)
+
+    def purge_records_before(self, cutoff: float) -> int:
+        with self._lock:
+            old = [j for j in self._jobs.values()
+                   if j.finished_at is not None and j.finished_at < cutoff and j.webhook_next_at is None]
             for job in old:
                 self._forget(job.id)
-                self._record_locked(AuditEvent("job.deleted", job.owner, job.id, job.request_id, {"by": "ttl"}))
+                self._record_locked(AuditEvent("job.deleted", job.owner, job.id, job.request_id,
+                                               {"by": "retention"}))
             return len(old)
 
     def claim_webhooks(self, limit: int, lease_s: float) -> list[Job]:
@@ -358,7 +410,8 @@ class InMemoryJobStore(JobStore):
         with self._lock:
             out = {"queued": 0, "processing": 0, "done": 0, "failed": 0}
             for j in self._jobs.values():
-                out[j.status] += 1
+                if j.result_purged_at is None:  # jobs whose content is held (as with PostgreSQL)
+                    out[j.status] += 1
             return out
 
     def ages(self) -> dict[str, float]:
@@ -394,6 +447,7 @@ def make_store(settings) -> JobStore:
         from app.api.sealer import Sealer
         from app.api.store_pg import PostgresJobStore
 
-        return PostgresJobStore(settings.database_url, Sealer(settings.result_encryption_key),
+        sealer = Sealer(settings.result_encryption_key, settings.result_encryption_old_keys)
+        return PostgresJobStore(settings.database_url, sealer,
                                 pool_size=settings.db_pool_size, poll_s=settings.db_poll_s)
     return InMemoryJobStore(settings.upload_dir)

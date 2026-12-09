@@ -29,6 +29,7 @@ import yaml
 from dotenv import dotenv_values
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from app.api import permissions as perms
 from app.config import MIN_SECRET_CHARS, PLACEHOLDER, ConfigError, Settings
 from app.profiles import DEFAULT, DEFAULT_PROFILE, Profile
 
@@ -64,16 +65,27 @@ class WebhookConfig(_Strict):
 
 class LimitsConfig(_Strict):
     max_queued_jobs: int | None = Field(None, ge=0)  # on top of the global MAX_QUEUED_JOBS
-    extract_concurrent: int | None = Field(None, ge=1)  # on top of the global EXTRACT_MAX_CONCURRENT
+    extract_concurrent: int | None = Field(None, ge=1)  # on top of the global EXTRACT_MAX_CONCURRENT (all replicas)
+    rate_per_minute: int | None = Field(None, ge=1)  # /v1 requests per minute (all replicas); 429 rate_limited
+    quota_per_day: int | None = Field(None, ge=0)  # processing requests per UTC day; 429 quota_exceeded
+    quota_per_month: int | None = Field(None, ge=0)  # processing requests per UTC month
+
+
+class RetentionConfig(_Strict):
+    result_ttl_s: int | None = Field(None, ge=0)  # this client's results are kept this long (a profile's wins)
 
 
 class ClientConfig(_Strict):
     name: str = Field(min_length=1, max_length=200)
     key_sha256: list[str] = Field(min_length=1)
-    scopes: list[Scope] = Field(default_factory=lambda: sorted(SCOPES), min_length=1)
+    scopes: list[Scope] = Field(default_factory=lambda: sorted(SCOPES), min_length=1)  # legacy (see permissions)
+    # Per-endpoint permissions (app/api/permissions.py). Neither given: the legacy scopes decide.
+    permissions: list[str] | None = None
+    groups: list[str] = Field(default_factory=list)
     profiles: list[str] = Field(default_factory=lambda: [DEFAULT], min_length=1)  # the first one is the default
     webhook: WebhookConfig | None = None
     limits: LimitsConfig = Field(default_factory=LimitsConfig)
+    retention: RetentionConfig = Field(default_factory=RetentionConfig)
     enabled: bool = True
 
     @field_validator("key_sha256")
@@ -96,6 +108,7 @@ class Client:
     id: str  # owns the client's jobs; safe to log
     name: str
     scopes: frozenset[str] = SCOPES
+    permissions: frozenset[str] = perms.ALL  # what the client may call (app/api/permissions.py)
     profiles: tuple[str, ...] = (DEFAULT,)  # allowed processing profiles; the first is the default
     enabled: bool = True
     webhook_secret: str = ""  # empty = this client can't use callbacks
@@ -103,6 +116,10 @@ class Client:
     webhook_retry_window_s: int | None = None  # None = WEBHOOK_RETRY_WINDOW_S
     max_queued_jobs: int | None = None
     extract_concurrent: int | None = None
+    result_ttl_s: int | None = None  # None = RESULT_TTL_S; a profile's result_ttl_s wins
+    rate_per_minute: int | None = None
+    quota_per_day: int | None = None
+    quota_per_month: int | None = None
 
     def __repr__(self) -> str:  # never show the webhook secret
         return f"Client(id={self.id!r}, name={self.name!r})"
@@ -243,6 +260,8 @@ def registry_from_config(raw: dict, settings: Settings, *, origin: str = "CLIENT
     for client_id, c in cfg.clients.items():
         if not CLIENT_ID.fullmatch(client_id):
             raise ConfigError(f"client id {client_id!r}: use 1-64 of a-z 0-9 . _ - (starting with a letter or digit)")
+        if bad := perms.unknown(c.permissions, c.groups):
+            raise ConfigError(f"client {client_id}: unknown permission(s) or group(s): {', '.join(bad)}")
         unknown = [name for name in c.profiles if name != DEFAULT and name not in profiles]
         if unknown:
             raise ConfigError(f"client {client_id}: profile(s) {', '.join(unknown)} are not defined under profiles:")
@@ -265,10 +284,13 @@ def registry_from_config(raw: dict, settings: Settings, *, origin: str = "CLIENT
                                       "(its webhook secret) is not set")
             hosts = frozenset(h.strip().lower() for h in c.webhook.allowed_hosts if h.strip())
         clients.append(Client(id=client_id, name=c.name, scopes=frozenset(c.scopes), profiles=tuple(c.profiles),
+                              permissions=perms.effective(c.scopes, c.permissions, c.groups),
                               enabled=c.enabled,
                               webhook_secret=secret, webhook_hosts=hosts, webhook_retry_window_s=window,
                               max_queued_jobs=c.limits.max_queued_jobs,
-                              extract_concurrent=c.limits.extract_concurrent))
+                              extract_concurrent=c.limits.extract_concurrent,
+                              result_ttl_s=c.retention.result_ttl_s, rate_per_minute=c.limits.rate_per_minute,
+                              quota_per_day=c.limits.quota_per_day, quota_per_month=c.limits.quota_per_month))
     return ClientRegistry(clients, hashes, source, profiles)
 
 

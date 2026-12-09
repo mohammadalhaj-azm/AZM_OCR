@@ -103,9 +103,43 @@ export async function render(root, ctx) {
       : empty(sys.jobStore === "memory" ? "Memory job store (development): no database." : "Database statistics unavailable.")));
   };
 
+  // Retention policies and stored data: loaded once per visit (the counts scan the job table)
+  const retentionBox = h("div", { class: "grid cols-2" });
+  root.append(retentionBox);
+  const drawRetention = async () => {
+    const r = await api.get("/retention").catch(() => null);
+    if (ctx.stale() || !r) return;
+    const p = r.policies;
+    const days = (n) => (n ? `${int(n)} days` : "forever");
+    const overrides = [...r.profiles.map((x) => [`Profile ${x.name}`, duration(x.resultTtlS)]),
+      ...r.clients.map((x) => [`Client ${x.name || x.id}`, duration(x.resultTtlS)])];
+    retentionBox.append(card("Retention", h("div", { class: "grid" }, kv([
+      ["Result content (RESULT_TTL_S)", duration(p.resultTtlS)],
+      ...overrides,
+      ["Job records", days(p.jobRecordRetentionDays)],
+      ["Audit trail", days(p.auditRetentionDays)],
+      ["Stored logs (WARNING+)", days(p.logRetentionDays)],
+      ["Resource samples", `${int(p.sampleRetentionH)} h`],
+    ]), h("p", { class: "muted" }, "After its result time a job's content (result, file name, metadata) is removed; "
+      + "its record stays. Change these under Configuration (Retention) and per client."))));
+    const st = r.storage;
+    if (!st) { retentionBox.append(card("Stored data", empty("Storage statistics unavailable."))); return; }
+    const j = st.jobs;
+    retentionBox.append(card("Stored data", h("div", { class: "grid" },
+      kv([["Job records", int(j.records)], ["Results held", int(j.resultsHeld)], ["Results expired (record kept)", int(j.resultsExpired)],
+        ["Deleted (record kept)", int(j.deleted)], ["Oldest record", j.oldestRecordAt ? dateTime(j.oldestRecordAt) : "–"],
+        ["Uploads waiting for processing", `${int(st.uploads.count)} · ${bytes(st.uploads.bytes)}`]]),
+      st.tables.length ? table([
+        { key: "name", label: "Table", render: (t) => h("span", { class: "mono" }, t.name) },
+        { key: "rows", label: "Rows (estimate)", cls: "r", render: (t) => int(t.rows) },
+        { key: "bytes", label: "Size", cls: "r", render: (t) => bytes(t.bytes) },
+      ], st.tables) : null)));
+  };
+
   const current = () => sys.instances.find((i) => i.instance === chosen);
   drawLive(current());
   drawBottom();
+  drawRetention();
   await drawCharts();
   ctx.onLive((snap) => {
     if (snap.sample && snap.instance === chosen) {

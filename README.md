@@ -386,7 +386,7 @@ profiles:
 | `max_pages` (≤ `MAX_PAGES`), `ocr_dpi`, `min_text_chars_per_page` | extraction limits and quality |
 | `include_boxes` | default of the `includeBoxes` request field |
 | `return_text`, `return_mrz` | `false`: **data minimization**, see below |
-| `result_ttl_s` | this profile's retention instead of `RESULT_TTL_S` |
+| `result_ttl_s` | this profile's retention instead of `RESULT_TTL_S` (and instead of the client's `retention.result_ttl_s`) |
 
 - **Validated at startup:** unknown keys are errors, infrastructure settings (database, LLM server, keys) can't be
   set, the rules file must load, and `max_pages` can't exceed `MAX_PAGES`. `default` is built in (the global
@@ -485,7 +485,7 @@ curl -s --max-time 120 -H "X-Api-Key: change-me" -F "file=@letter.pdf" http://12
   larger than `MAX_UPLOAD_MB` + 64 KB with `413 too_large` (also chunked uploads that send no `Content-Length`).
 - **Uploads** (memory store) are written to `UPLOAD_DIR` (default `%TEMP%\ocr-id-service`) under a random name with mode 0600.
   They are deleted right after processing, also on failure, and leftovers are removed at startup.
-  Results live in memory (memory store) or in PostgreSQL, optionally encrypted (see [PostgreSQL job store](#postgresql-job-store)), and are deleted `RESULT_TTL_S` (3600) after the job finishes, or on `DELETE`.
+  Results live in memory (memory store) or in PostgreSQL, optionally encrypted (see [PostgreSQL job store](#postgresql-job-store)). A job's content (result, file name, `externalId`, metadata, options) is removed `RESULT_TTL_S` (3600) after the job finishes (or the profile's / client's `result_ttl_s`), or at once on `DELETE`; see [Retention](#retention).
 - **Outbound network:** the service only calls `LLM_BASE_URL`, `DATABASE_URL` (postgres store) and the allow-listed webhook hosts. At startup it sets
   `PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True`, `HF_HUB_OFFLINE=1` and `HF_HUB_DISABLE_TELEMETRY=1`.
   OCR models load from local folders only, and the service never downloads them.
@@ -499,6 +499,41 @@ curl -s --max-time 120 -H "X-Api-Key: change-me" -F "file=@letter.pdf" http://12
       -Program "$env:LOCALAPPDATA\Programs\Ollama\ollama.exe"
     ```
     Localhost (127.0.0.1) traffic isn't affected. Remove the rule temporarily when you `ollama pull` a new model.
+
+## Permissions, limits, request log and roles
+
+- **API permissions** (`app/api/permissions.py`): every `/v1` endpoint has one permission id (`documents.create`,
+  `jobs.read`, `extract.run`, ...). Per client in the registry: `permissions: [...]` and/or `groups: [...]`; a client
+  with neither keeps its legacy `scopes`. `DISABLED_APIS` switches endpoints off for everyone (`503 api_disabled`).
+  All editable in the dashboard (Configuration → Clients), live on every replica.
+- **Limits** (`app/api/limits.py`, migration 008): per client `limits.rate_per_minute`, `quota_per_day`,
+  `quota_per_month` (`429`), and `extract_concurrent` across all replicas. Counters live in PostgreSQL; a client
+  without limits costs no query. Queued jobs are claimed fairly: the client with the fewest jobs in processing first.
+- **Request log** (`app/api/requestlog.py`, migration 009): one row per `/v1` request (route template, status, times,
+  sizes, LLM tokens; never content), kept `REQUEST_LOG_RETENTION_DAYS`. Dashboard: Logs → API requests.
+- **Dashboard roles** (`ADMIN_USERS_FILE`): `admin`, `operator` (jobs, alerts), `client-admin` (clients, keys),
+  `config-admin` (settings, profiles, rules), `security-admin` (end sessions), `viewer`. Configuration → Users & roles.
+- **Scaling**: `SERVICE_ROLE=api|worker|all`, `JOB_MAX_RUNTIME_S`, LLM circuit breaker (`LLM_BREAKER_*`). Kubernetes
+  starting points (not deployed): `deploy/k8s/optional/`.
+- **Key rotation**: `RESULT_ENCRYPTION_OLD_KEYS` + `python -m app.cli reseal`.
+
+## Retention
+
+What is kept, and for how long (PostgreSQL store; the memory store forgets everything on restart):
+
+| Data | Kept | Setting |
+|---|---|---|
+| Upload bytes | until the job is processed (also on failure) | none |
+| Job content: result, file name, `externalId`, metadata, options | `RESULT_TTL_S` after the job finished (after the webhook settled, if later); `GET /v1/jobs/{id}` then answers `410 result_expired` | `RESULT_TTL_S`; per client `retention.result_ttl_s`; per profile `result_ttl_s` (wins) |
+| Job record: client, status, times, attempts, error, size (no content) | forever by default | `JOB_RECORD_RETENTION_DAYS` (0 = forever) |
+| Deleted job (`DELETE /v1/jobs/{id}`, dashboard) | content removed at once; the record stays, marked deleted (`deleted_at`, `deleted_by`), and the job answers 404 | `JOB_RECORD_RETENTION_DAYS` |
+| Audit trail | `AUDIT_RETENTION_DAYS` (365) | |
+| Stored WARNING+ logs / resource samples | `LOG_RETENTION_DAYS` (30) / `SAMPLE_RETENTION_H` (24) | |
+
+Every removal is in the audit trail (`job.result_purged`, `job.deleted` with `by`). Until migration 007 (release with
+this section) the TTL deleted the whole job row: those jobs only remain in the audit trail. All settings above can be
+changed in the dashboard (Configuration → Retention, and per client); System → Retention shows the policies in force
+and what is stored. Content can't be restored once removed: that is the privacy guarantee.
 
 ## PostgreSQL job store
 
@@ -521,7 +556,8 @@ curl -s --max-time 120 -H "X-Api-Key: change-me" -F "file=@letter.pdf" http://12
   to the queue at once, without counting the interrupted attempt, so deploys never push a job towards `worker_lost`.
   Pending webhooks stay in the database for the next process.
 - **Privacy:**
-  - Uploads are deleted right after processing, and finished jobs after `RESULT_TTL_S`, as with the memory store.
+  - Uploads are deleted right after processing; a finished job's content after `RESULT_TTL_S` (its record stays, see
+    [Retention](#retention)).
   - Set `RESULT_ENCRYPTION_KEY` (base64 of 32 bytes): uploads, results, file names and metadata are then stored
     AES-256-GCM encrypted (bound to their job id), so dumps, backups and WAL contain no readable document data.
     Plain columns hold only ids, sizes, states, timestamps and error codes. Keep the key out of the backups.
@@ -554,7 +590,8 @@ file names, MRZ fields, the LLM's free-text reasons (they can quote the document
   | `job.done` / `job.failed` | processing ended | ms, attempt, result facts / error code |
   | `job.requeued` | its worker died, the job is queued again | reason, attempts |
   | `job.fetched` | `GET /v1/jobs/{id}` returned the finished job | status |
-  | `job.deleted` | `DELETE /v1/jobs/{id}`, or the `RESULT_TTL_S` purge | by (`client` / `ttl`) |
+  | `job.result_purged` | the result TTL removed the job's content; the record stays | by (`ttl`) |
+  | `job.deleted` | `DELETE /v1/jobs/{id}` or the dashboard (content removed, record kept and marked deleted), or `JOB_RECORD_RETENTION_DAYS` deleting the record | by (`client` / `admin` / `retention`) |
   | `webhook.delivered` / `webhook.failed` | the callback ended | attempts, reason |
   | `extract.done` | `POST /v1/extract` returned text | endpoint, size, sha256, mimeType, ms, result facts |
   | `request.error` | any `/v1` request answered with an error (also 401s) | method, route, status, code |

@@ -13,6 +13,7 @@ import json
 import logging
 import re
 import time
+import uuid
 from pathlib import Path
 
 from psycopg.rows import dict_row
@@ -20,7 +21,16 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
 from app.api.sealer import Sealer
-from app.api.store import FINAL, WORKER_LOST, AuditEvent, IdempotencyConflict, Job, JobStore
+from app.api.store import (
+    CANCELLED_ERROR,
+    DELETED_ERROR,
+    FINAL,
+    WORKER_LOST,
+    AuditEvent,
+    IdempotencyConflict,
+    Job,
+    JobStore,
+)
 
 log = logging.getLogger(__name__)
 MIGRATIONS = Path(__file__).with_name("migrations")
@@ -32,7 +42,8 @@ _META = """id, owner, size, status, callback_url, request_id, private, error, we
     extract(epoch from created_at)::float8 AS created_at, extract(epoch from started_at)::float8 AS started_at,
     extract(epoch from finished_at)::float8 AS finished_at,
     extract(epoch from webhook_next_at)::float8 AS webhook_next_at,
-    extract(epoch from webhook_settled_at)::float8 AS webhook_settled_at"""
+    extract(epoch from webhook_settled_at)::float8 AS webhook_settled_at,
+    extract(epoch from result_purged_at)::float8 AS result_purged_at"""
 _COLUMNS = _META + ", result"  # _META alone where the (large, sealed) result isn't needed, e.g. for webhooks
 # A new delivery id in SQL, in the same format as uuid.uuid4().hex
 _NEW_DELIVERY_ID = "replace(gen_random_uuid()::text, '-', '')"
@@ -117,7 +128,7 @@ class PostgresJobStore(JobStore):
         return json.loads(self.sealer.open(blob, aad)) if blob is not None else None
 
     def _job(self, row: dict) -> Job:
-        private = self._open_json(row["private"], row["id"] + ":private")
+        private = self._open_json(row["private"], row["id"] + ":private") or {}  # None once purged
         return Job(id=row["id"], owner=row["owner"], filename=private.get("filename", ""), size=row["size"],
                    callback_url=row["callback_url"], external_id=private.get("externalId"),
                    metadata=private.get("metadata"), options=private.get("options"),
@@ -126,7 +137,7 @@ class PostgresJobStore(JobStore):
                    attempts=row["attempts"], result=self._open_json(row.get("result"), row["id"] + ":result"),
                    error=row["error"], webhook=row["webhook"], webhook_delivery_id=row["webhook_delivery_id"],
                    webhook_next_at=row["webhook_next_at"], webhook_settled_at=row["webhook_settled_at"],
-                   result_ttl_s=row["result_ttl_s"])
+                   result_ttl_s=row["result_ttl_s"], result_purged_at=row["result_purged_at"])
 
     def _set_clause(self, job_id: str, changes: dict) -> tuple[str, list]:
         sets, params = [], []
@@ -190,13 +201,15 @@ class PostgresJobStore(JobStore):
 
     def get(self, job_id: str) -> Job | None:
         with self.pool.connection() as conn:
-            row = conn.execute(f"SELECT {_COLUMNS} FROM ocr_jobs WHERE id = %s", (job_id,)).fetchone()
+            row = conn.execute(f"SELECT {_COLUMNS} FROM ocr_jobs WHERE id = %s AND deleted_at IS NULL",
+                               (job_id,)).fetchone()
         return self._job(row) if row else None
 
     def update(self, job_id: str, **changes) -> Job | None:
         sets, params = self._set_clause(job_id, changes)
         with self.pool.connection() as conn:
-            row = conn.execute(f"UPDATE ocr_jobs SET {sets} WHERE id = %s RETURNING {_COLUMNS}",
+            row = conn.execute(f"UPDATE ocr_jobs SET {sets} WHERE id = %s AND deleted_at IS NULL "
+                               f"RETURNING {_COLUMNS}",
                                (*params, job_id)).fetchone()
         return self._job(row) if row else None
 
@@ -212,14 +225,42 @@ class PostgresJobStore(JobStore):
                 _insert_event(conn, audit)
         return self._job(row) if row else None
 
-    def delete(self, job_id: str, audit: AuditEvent | None = None) -> Job | None:
+    def cancel(self, job_id: str, audit: AuditEvent | None = None) -> Job | None:
+        with self.pool.connection() as conn, conn.transaction():
+            row = conn.execute(
+                "UPDATE ocr_jobs SET status = 'failed', error = %(err)s::jsonb, finished_at = now(), "
+                "  webhook = CASE WHEN callback_url IS NOT NULL THEN %(hook)s::jsonb ELSE webhook END, "
+                "  webhook_delivery_id = CASE WHEN callback_url IS NOT NULL THEN %(did)s ELSE webhook_delivery_id END, "
+                "  webhook_next_at = CASE WHEN callback_url IS NOT NULL THEN now() ELSE webhook_next_at END "
+                f"WHERE id = %(id)s AND status = 'queued' AND deleted_at IS NULL RETURNING {_COLUMNS}",
+                {"err": json.dumps(CANCELLED_ERROR), "did": uuid.uuid4().hex, "id": job_id,
+                 "hook": json.dumps({"state": "pending", "attempts": 0})}).fetchone()
+            if row:
+                conn.execute("DELETE FROM ocr_job_uploads WHERE job_id = %s", (job_id,))
+                if audit:
+                    _insert_event(conn, audit)
+        return self._job(row) if row else None
+
+    def delete(self, job_id: str, audit: AuditEvent | None = None, by: str = "client") -> Job | None:
         job = self.get(job_id)
         with self.pool.connection() as conn, conn.transaction():
-            # cascades to the upload and the idempotency key
-            gone = conn.execute("DELETE FROM ocr_jobs WHERE id = %s RETURNING id", (job_id,)).fetchone()
-            if gone and audit:
-                _insert_event(conn, audit)
-        return job
+            # The content goes now; the record stays, marked deleted. A job not finished yet fails with `deleted`:
+            # no worker claims it, and the finish of a worker still holding it is a no-op (locked_by cleared).
+            # SET expressions see the row as it was, so the CASEs test the old status.
+            gone = conn.execute(
+                "UPDATE ocr_jobs SET deleted_at = now(), deleted_by = %(by)s, result = NULL, private = NULL, "
+                "  locked_by = NULL, webhook_next_at = NULL, webhook_delivery_id = NULL, "
+                "  status = CASE WHEN status IN ('queued', 'processing') THEN 'failed' ELSE status END, "
+                "  error = CASE WHEN status IN ('queued', 'processing') THEN %(err)s::jsonb ELSE error END, "
+                "  finished_at = coalesce(finished_at, now()) "
+                "WHERE id = %(id)s AND deleted_at IS NULL RETURNING id",
+                {"by": by[:100], "id": job_id, "err": json.dumps(DELETED_ERROR)}).fetchone()
+            if gone:
+                conn.execute("DELETE FROM ocr_job_uploads WHERE job_id = %s", (job_id,))
+                conn.execute("DELETE FROM ocr_idempotency_keys WHERE job_id = %s", (job_id,))
+                if audit:
+                    _insert_event(conn, audit)
+        return job if gone else None
 
     # --- queue -----------------------------------------------------------------------------------------------
     def claim(self, timeout: float, worker_id: str) -> Job | None:
@@ -230,7 +271,8 @@ class PostgresJobStore(JobStore):
                     "WITH claimed AS ("
                     "  UPDATE ocr_jobs SET status = 'processing', locked_by = %(w)s, started_at = now(), "
                     "    heartbeat_at = now(), attempts = attempts + 1 WHERE id = ("
-                    "      SELECT id FROM ocr_jobs WHERE status = 'queued' ORDER BY created_at "
+                    "      SELECT id FROM ocr_jobs q WHERE status = 'queued' ORDER BY (SELECT count(*) "
+                    "        FROM ocr_jobs p WHERE p.owner = q.owner AND p.status = 'processing'), created_at "
                     "      FOR UPDATE SKIP LOCKED LIMIT 1) "
                     "  RETURNING *), "
                     "started AS (INSERT INTO ocr_audit_events (event, client_id, job_id, request_id, data) "
@@ -303,18 +345,63 @@ class PostgresJobStore(JobStore):
 
     # --- housekeeping ----------------------------------------------------------------------------------------
     def purge_finished_before(self, cutoff: float, now: float | None = None) -> int:
-        # a job's own retention (its profile's) replaces the global cutoff
+        # a job's own retention (its profile's or client's) replaces the global cutoff
         limit = ("coalesce(to_timestamp(%(now)s) - make_interval(secs => result_ttl_s), "
                  "to_timestamp(%(cutoff)s))")
-        with self.pool.connection() as conn:  # one statement: the jobs go and their audit events come together
+        with self.pool.connection() as conn:  # one statement: content, idempotency keys and audit events together
             return conn.execute(
-                f"WITH gone AS (DELETE FROM ocr_jobs WHERE finished_at < {limit} "
-                "    AND webhook_next_at IS NULL "  # a pending webhook keeps its job (the receiver will fetch it)
+                "WITH purged AS (UPDATE ocr_jobs SET result = NULL, private = NULL, result_purged_at = now() "
+                "  WHERE result_purged_at IS NULL AND deleted_at IS NULL "  # = the partial index ocr_jobs_held
+                f"    AND finished_at < {limit} "
+                "    AND webhook_next_at IS NULL "  # a pending webhook keeps its result (the receiver will fetch it)
                 f"    AND (webhook_settled_at IS NULL OR webhook_settled_at < {limit}) "
+                "  RETURNING id, owner, request_id), "
+                "keys AS (DELETE FROM ocr_idempotency_keys WHERE job_id IN (SELECT id FROM purged)) "
+                "INSERT INTO ocr_audit_events (event, client_id, job_id, request_id, data) "
+                """SELECT 'job.result_purged', owner, id, request_id, '{"by": "ttl"}'::jsonb FROM purged""",
+                {"cutoff": cutoff, "now": time.time() if now is None else now}).rowcount
+
+    def purge_records_before(self, cutoff: float) -> int:
+        with self.pool.connection() as conn:  # cascades to uploads and idempotency keys (none left by then)
+            return conn.execute(
+                "WITH gone AS (DELETE FROM ocr_jobs WHERE finished_at < to_timestamp(%s) AND webhook_next_at IS NULL "
                 "  RETURNING id, owner, request_id) "
                 "INSERT INTO ocr_audit_events (event, client_id, job_id, request_id, data) "
-                """SELECT 'job.deleted', owner, id, request_id, '{"by": "ttl"}'::jsonb FROM gone""",
-                {"cutoff": cutoff, "now": time.time() if now is None else now}).rowcount
+                """SELECT 'job.deleted', owner, id, request_id, '{"by": "retention"}'::jsonb FROM gone""",
+                (cutoff,)).rowcount
+
+    # --- key rotation ------------------------------------------------------------------------------------------
+    def reseal_all(self, batch: int = 200) -> dict[str, int]:
+        """Re-encrypt every stored blob that isn't sealed with the current key (after a key rotation). Safe to run
+        while the service runs and to repeat. Returns how many blobs were rewritten per table."""
+        done = {"jobs": 0, "uploads": 0, "client_secrets": 0}
+        last = ""
+        while True:
+            with self.pool.connection() as conn:
+                rows = conn.execute("SELECT id, private, result FROM ocr_jobs WHERE id > %s ORDER BY id LIMIT %s",
+                                    (last, batch)).fetchall()
+                for r in rows:
+                    private = self.sealer.reseal(r["private"], r["id"] + ":private") if r["private"] else None
+                    result = self.sealer.reseal(r["result"], r["id"] + ":result") if r["result"] else None
+                    if private is not None or result is not None:
+                        conn.execute("UPDATE ocr_jobs SET private = coalesce(%s, private), "
+                                     "result = coalesce(%s, result) WHERE id = %s", (private, result, r["id"]))
+                        done["jobs"] += 1
+            if len(rows) < batch:
+                break
+            last = rows[-1]["id"]
+        with self.pool.connection() as conn:
+            for r in conn.execute("SELECT job_id, data FROM ocr_job_uploads").fetchall():
+                if (data := self.sealer.reseal(r["data"], r["job_id"] + ":upload")) is not None:
+                    conn.execute("UPDATE ocr_job_uploads SET data = %s WHERE job_id = %s", (data, r["job_id"]))
+                    done["uploads"] += 1
+            for r in conn.execute("SELECT client_id, sealed FROM ocr_client_secrets").fetchall():
+                aad = f"client-secret:{r['client_id']}"
+                if (sealed := self.sealer.reseal(r["sealed"], aad)) is not None:
+                    conn.execute("UPDATE ocr_client_secrets SET sealed = %s WHERE client_id = %s",
+                                 (sealed, r["client_id"]))
+                    done["client_secrets"] += 1
+        return done
 
     # --- webhook outbox -----------------------------------------------------------------------------------------
     def claim_webhooks(self, limit: int, lease_s: float) -> list[Job]:
@@ -358,7 +445,9 @@ class PostgresJobStore(JobStore):
     def counts(self) -> dict[str, int]:
         out = {"queued": 0, "processing": 0, "done": 0, "failed": 0}
         with self.pool.connection() as conn:
-            for r in conn.execute("SELECT status, count(*) AS n FROM ocr_jobs GROUP BY status").fetchall():
+            # jobs whose content is held (index ocr_jobs_held), not every record ever kept
+            for r in conn.execute("SELECT status, count(*) AS n FROM ocr_jobs "
+                                  "WHERE result_purged_at IS NULL AND deleted_at IS NULL GROUP BY status").fetchall():
                 out[r["status"]] = r["n"]
         return out
 

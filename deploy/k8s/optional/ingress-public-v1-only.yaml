@@ -1,0 +1,37 @@
+# Public ingress exposing only the client API and health checks (audit S2). /admin, /metrics, /docs and
+# /openapi.json get the ALB's default 404 from outside. Not deployed: see README.md.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: azm-ocr-platform
+  labels:
+    app.kubernetes.io/name: azm-ocr-platform
+  annotations:
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP":80},{"HTTPS":443}]'
+    alb.ingress.kubernetes.io/order: "50"
+    alb.ingress.kubernetes.io/ssl-redirect: "true"
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+spec:
+  ingressClassName: alb
+  rules:
+    - host: azm-ocr-platform.azm-cit.com
+      http:
+        paths:
+          - path: /v1/
+            pathType: Prefix
+            backend:
+              service:
+                name: azm-ocr-platform
+                port:
+                  number: 8000
+          - path: /health/
+            pathType: Prefix
+            backend:
+              service:
+                name: azm-ocr-platform
+                port:
+                  number: 8000
+  tls:
+    - hosts:
+        - azm-ocr-platform.azm-cit.com
+      secretName: azm-ocr-platform-tls

@@ -48,6 +48,7 @@ class Worker:
         self.dispatcher, self.metrics = dispatcher, metrics  # the dispatcher is woken when a webhook becomes due
         self.worker_id = f"{os.getpid()}-{uuid.uuid4().hex[:12]}"
         self._stop = threading.Event()
+        self._running: dict[str, tuple[Job, float]] = {}  # job id -> (job, start): JOB_MAX_RUNTIME_S
         self._threads: list[threading.Thread] = []
         self._last_sweep = 0.0
         stages = getattr(analyze_fn, "stages", None)
@@ -65,6 +66,7 @@ class Worker:
 
     def _set_active(self, job: Job, stage: str) -> None:
         with self._active_lock:
+            self._running.setdefault(job.id, (job, time.perf_counter()))
             a = self._active.setdefault(job.id, {"jobId": job.id, "clientId": job.owner, "attempt": job.attempts,
                                                  "since": time.time(), "requestId": job.request_id})
             a["stage"], a["stageSince"] = stage, time.time()
@@ -124,19 +126,41 @@ class Worker:
         while not self._stop.wait(beat):
             try:
                 self.store.heartbeat(self.worker_id)
+                self.enforce_deadline()
                 if time.monotonic() - self._last_sweep > SWEEP_EVERY_S:
                     self.sweep()
             except Exception as e:  # noqa: BLE001
                 log.error("maintenance failed error=%s", type(e).__name__)
 
+    def enforce_deadline(self) -> list[str]:
+        """Fail this worker's jobs running longer than JOB_MAX_RUNTIME_S with `timeout`. Returns their ids."""
+        limit = self.s.job_max_runtime_s
+        if limit <= 0:
+            return []
+        now = time.perf_counter()
+        with self._active_lock:
+            late = [(job, t0) for job, t0 in self._running.values() if now - t0 > limit]
+        for job, t0 in late:
+            log.warning("job over its time limit job=%s client=%s limit_s=%d", job.id, job.owner, limit)
+            self._complete(job, "failed", None, {"code": "timeout", "message": "processing took too long"}, t0)
+        return [job.id for job, _ in late]
+
     def sweep(self) -> int:
-        """Purge expired results and recover stale jobs. Returns the number of purged jobs."""
+        """Purge expired results (and records past retention) and recover stale jobs. Returns the number of jobs
+        whose result was purged."""
         self._last_sweep = time.monotonic()
         if self.store.requeue_stale(self.s.job_stale_s, self.s.job_max_attempts) and self.dispatcher:
             self.dispatcher.wake()  # jobs failed with worker_lost: their webhooks are scheduled
-        n = self.store.purge_finished_before(time.time() - self.s.result_ttl_s)
+        n = self.store.purge_finished_before(time.time() - self.s.result_ttl_s)  # content only: records stay
         if n:
-            log.info("purged expired jobs count=%d", n)
+            log.info("purged expired results count=%d", n)
+        if self.s.job_record_retention_days > 0:
+            gone = self.store.purge_records_before(time.time() - self.s.job_record_retention_days * 86400)
+            if gone:
+                log.info("deleted job records past retention count=%d", gone)
+        limiter = getattr(self, "limiter", None)
+        if limiter is not None:
+            limiter.purge()  # old rate-limit windows and dead sync slots
         if self.s.audit_retention_days > 0:
             old = self.store.purge_events_before(time.time() - self.s.audit_retention_days * 86400)
             if old:
@@ -153,17 +177,17 @@ class Worker:
     def process(self, job: Job) -> None:
         """Single-stage mode: the whole pipeline on this thread."""
         t0 = time.perf_counter()
-        status, result, error, fallbacks = "failed", None, None, None
+        status, result, error, fallbacks, usage = "failed", None, None, None, None
         try:
             data = self._read(job)
             if data is None:
                 return
-            with audit.collect_fallbacks() as fallbacks:  # models ID detection had to go on without
+            with audit.collect_fallbacks() as fallbacks, audit.collect_usage() as usage:
                 result = self.analyze_fn(data, job.filename, self.services, **(job.options or {}))
             status = "done"
         except Exception as e:  # noqa: BLE001
             error = self._error(job, e)
-        self._complete(job, status, result, error, t0, fallbacks if status == "done" else None)
+        self._complete(job, status, result, error, t0, fallbacks if status == "done" else None, usage)
 
     def _extract(self, job: Job) -> None:
         """Staged mode, stage 1 (OCR thread): extract, then hand over to an LLM thread."""
@@ -194,17 +218,17 @@ class Worker:
             except queue.Empty:
                 continue
             waited_ms = round((time.perf_counter() - handed_at) * 1000)
-            status, result, error, fallbacks = "failed", None, None, None
+            status, result, error, fallbacks, usage = "failed", None, None, None, None
             self._set_active(job, "detect")
             with job_context(job):
                 try:
-                    with audit.collect_fallbacks() as fallbacks:
+                    with audit.collect_fallbacks() as fallbacks, audit.collect_usage() as usage:
                         result = self._detect_fn(extracted, self.services)
                     result.setdefault("timingsMs", {})["llmQueue"] = waited_ms  # OCR done, waiting for an LLM thread
                     status = "done"
                 except Exception as e:  # noqa: BLE001
                     error = self._error(job, e)
-                self._complete(job, status, result, error, t0, fallbacks if status == "done" else None)
+                self._complete(job, status, result, error, t0, fallbacks if status == "done" else None, usage)
 
     @staticmethod
     def _error(job: Job, e: Exception) -> dict:
@@ -217,10 +241,13 @@ class Worker:
         return {"code": "internal_error", "message": "processing failed"}
 
     def _complete(self, job: Job, status: str, result: dict | None, error: dict | None, t0: float,
-                  fallbacks: list[str] | None = None) -> None:
+                  fallbacks: list[str] | None = None, usage: dict | None = None) -> None:
         """Store the outcome (this also deletes the upload) and schedule the webhook, then log and count."""
         with self._active_lock:
             self._active.pop(job.id, None)
+            if self._running.pop(job.id, None) is None and self.s.job_max_runtime_s > 0:
+                log.info("late result discarded job=%s (it ran over its time limit)", job.id)
+                return  # already failed with timeout
         ms = round((time.perf_counter() - t0) * 1000)
         changes: dict = {"status": status, "result": result, "error": error, "finished_at": time.time()}
         if job.callback_url:  # schedule the webhook with the result: it can't get lost between the two
@@ -231,6 +258,8 @@ class Worker:
             facts["error"] = error["code"]
         if fallbacks:
             facts["fallbacks"] = list(fallbacks)
+        if usage and usage["calls"]:
+            facts["tokens"] = {k: usage[k] for k in ("calls", "tokensIn", "tokensOut", "models")}
         event = AuditEvent(audit.DONE if status == "done" else audit.FAILED, job.owner, job.id, job.request_id, facts)
         try:
             updated = self.store.finish(job.id, self.worker_id, audit=event, **changes)  # with its audit event

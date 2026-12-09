@@ -17,8 +17,15 @@ log = logging.getLogger("app.api")
 # Every code the API can return (documented in the README).
 CODES = {
     "unauthorized": "missing or invalid X-Api-Key (also a disabled client)",
-    "forbidden": "this API key may not use the endpoint (the client's scopes in CLIENTS_FILE)",
-    "not_found": "unknown job, or a job of another API key",
+    "forbidden": "this API key may not use the endpoint (the client's permissions in the client registry)",
+    "timeout": "the job took longer than JOB_MAX_RUNTIME_S and was stopped",
+    "not_cancellable": "the job is already processing or finished, so it can't be cancelled",
+    "api_disabled": "the endpoint is switched off on this server for every client (DISABLED_APIS)",
+    "rate_limited": "too many requests per minute for this API key; retry after Retry-After seconds",
+    "quota_exceeded": "this API key's daily or monthly request quota is used up; retry after Retry-After seconds",
+    "not_found": "unknown job, a deleted job, or a job of another API key",
+    "result_expired": "the job finished, but its result was removed by retention (RESULT_TTL_S, or the client's or "
+                      "profile's result_ttl_s); the job record is kept",
     "empty": "the file is empty",
     "corrupt": "the file could not be opened or decoded (also encrypted PDFs)",
     "too_large": "the file is over MAX_UPLOAD_MB (or a DOCX expands too much)",
@@ -29,6 +36,7 @@ CODES = {
     "idempotency_conflict": "the Idempotency-Key was already used by this API key for a different file (or, for "
                             "/v1/extract-and-answer, other questions or options)",
     "worker_lost": "(failed jobs only) the worker processing the job died JOB_MAX_ATTEMPTS times",
+    "deleted": "(failed jobs only, never returned by the API) the job was deleted before it finished",
     "queue_full": "MAX_QUEUED_JOBS reached; retry after Retry-After seconds",
     "busy": "EXTRACT_MAX_CONCURRENT reached (/v1/handwriting: the model is busy); retry after Retry-After seconds",
     "handwriting_unavailable": "(experimental /v1/handwriting) the handwriting model is disabled, not installed, not "
@@ -43,7 +51,8 @@ CODES = {
     "internal_error": "processing failed (no details are returned)",
 }
 _DEFAULT_CODE = {400: "invalid_request", 401: "unauthorized", 403: "forbidden", 404: "not_found",
-                 405: "invalid_request", 409: "idempotency_conflict", 413: "too_large", 415: "unsupported_type",
+                 405: "invalid_request", 409: "idempotency_conflict", 410: "result_expired", 413: "too_large",
+                 415: "unsupported_type", 429: "rate_limited",
                  422: "invalid_request", 503: "busy"}
 
 
@@ -77,7 +86,7 @@ def error_response(status: int, code: str, message: str, request_id: str | None,
 
 
 # For OpenAPI: lets client generators type the error responses.
-ERROR_RESPONSES = {s: {"model": ErrorResponse} for s in (400, 401, 403, 404, 409, 413, 415, 422, 500, 503)}
+ERROR_RESPONSES = {s: {"model": ErrorResponse} for s in (400, 401, 403, 404, 409, 410, 413, 415, 422, 429, 500, 503)}
 
 
 def install(app: FastAPI) -> None:

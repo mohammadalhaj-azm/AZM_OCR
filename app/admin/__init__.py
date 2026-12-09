@@ -41,6 +41,7 @@ class AdminRuntime:
         self.s, self.jobs, self.clients, self.metrics = settings, jobs, clients, metrics
         self.auth = AdminAuth(settings)  # ConfigError at startup for an invalid users file
         self.store = make_admin_store(jobs)
+        self.auth.store = self.store  # session revocations shared by all replicas
         self.config = ManagedConfig(settings, self.store, clients)
         self.instance: str | None = None
         self.sampler: ResourceSampler | None = None

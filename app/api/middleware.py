@@ -3,6 +3,7 @@
 
 import logging
 import re
+import time
 import uuid
 
 from fastapi import FastAPI, Request
@@ -15,6 +16,7 @@ from app.api.clients import ClientRegistry
 from app.api.deps import max_request_bytes
 from app.api.errors import error_response
 from app.api.metrics import NO_CLIENT, Metrics
+from app.api.permissions import PERMISSIONS
 from app.config import Settings
 
 log = logging.getLogger("app.api")
@@ -53,7 +55,8 @@ def install(app: FastAPI, settings: Settings, clients: ClientRegistry, metrics: 
     app.add_middleware(LogContext, clients=clients)  # added last: runs first
 
     async def _handle(request: Request, call_next, rid: str, client):
-        response, code = None, None
+        t0 = time.perf_counter()
+        response, code, usage = None, None, None
         api = request.url.path.startswith("/v1/")
         if api:
             key = request.headers.get("x-api-key")
@@ -69,7 +72,8 @@ def install(app: FastAPI, settings: Settings, clients: ClientRegistry, metrics: 
                     code = "too_large"
                     response = error_response(413, code, "file too large", rid)
         if response is None:
-            response = await call_next(request)
+            with audit.collect_usage() as usage:  # LLM tokens of synchronous calls
+                response = await call_next(request)
             code = getattr(request.state, "error_code", None)
         response.headers["X-Request-Id"] = rid
         route = request.scope.get("route")
@@ -78,4 +82,26 @@ def install(app: FastAPI, settings: Settings, clients: ClientRegistry, metrics: 
         if api and response.status_code >= 400:
             event = audit.request_error(request, response.status_code, code, client.id if client else None)
             await run_in_threadpool(audit.record_safely, request.app.state.store, event, metrics)
+        if api:
+            _log_request(request, response, rid, client, code, usage, t0)
         return response
+
+    def _log_request(request: Request, response, rid: str, client, code, usage, t0: float) -> None:
+        permission = getattr(request.state, "permission", None)
+        length, out = request.headers.get("content-length"), response.headers.get("content-length")
+        route = request.scope.get("route")
+        try:
+            request.app.state.request_log.add({
+                "request_id": rid, "client_id": client.id if client is not None and client.enabled else None,
+                "method": request.method, "route": getattr(route, "path", "unmatched"), "permission": permission,
+                "kind": PERMISSIONS[permission].kind if permission in PERMISSIONS else None,
+                "status": response.status_code, "error_code": code if response.status_code >= 400 else None,
+                "duration_ms": round((time.perf_counter() - t0) * 1000),
+                "bytes_in": int(length) if length and length.isdigit() else None,
+                "bytes_out": int(out) if out and out.isdigit() else None,
+                "job_id": request.path_params.get("job_id") or getattr(request.state, "job_id", None),
+                "tokens_in": usage["tokensIn"] if usage and usage["calls"] else None,
+                "tokens_out": usage["tokensOut"] if usage and usage["calls"] else None,
+                "llm_calls": usage["calls"] if usage and usage["calls"] else None})
+        except Exception as e:  # noqa: BLE001 - logging a request must never fail it
+            log.warning("request log failed error=%s", type(e).__name__)

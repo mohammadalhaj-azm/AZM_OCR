@@ -18,6 +18,7 @@ import httpx
 import numpy as np
 from pydantic import BaseModel, Field, ValidationError
 
+from app.breaker import Breaker, CircuitOpen
 from app.config import Settings
 
 log = logging.getLogger(__name__)
@@ -179,6 +180,8 @@ class LlmClient:
             headers={"Authorization": f"Bearer {vision_key}"})
         self._models: tuple[float, set[str]] | None = None
         self.stats = CallStats()
+        self.breakers = {name: Breaker(f"LLM {name}", settings.llm_breaker_failures, settings.llm_breaker_open_s)
+                         for name in ("text", "vision")}
         self._loaded: tuple[float, dict] | None = None
 
     def close(self) -> None:
@@ -246,11 +249,27 @@ class LlmClient:
                                 "json_schema": {"name": schema_name, "schema": schema, "strict": True}},
             **self.extra_body,  # e.g. {"reasoning_effort": "none"} for Ollama (disables Qwen3 thinking)
         }
+        breaker = self.breakers["vision" if model == self.s.llm_vision_model else "text"]
+        try:
+            breaker.before()
+        except CircuitOpen as e:
+            raise LlmError(str(e)) from None
         try:
             r = self._client_for(model).post("/chat/completions", json=body, timeout=timeout)
+            if r.status_code >= 500:
+                breaker.failure()
+            elif r.status_code < 400:
+                breaker.success()
             r.raise_for_status()
-            choice = r.json()["choices"][0]
+            reply = r.json()
+            from app.api.audit import note_usage  # token usage for the job / request log (no content)
+
+            note_usage(model, reply.get("usage"))
+            choice = reply["choices"][0]
             return choice["message"].get("content") or "", choice.get("finish_reason")
+        except (httpx.TransportError, httpx.TimeoutException) as e:
+            breaker.failure()  # unreachable or too slow: count towards opening the breaker
+            raise LlmError(f"LLM request failed: {type(e).__name__}") from e
         except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as e:
             raise LlmError(f"LLM request failed: {type(e).__name__}") from e
 

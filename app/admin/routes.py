@@ -33,10 +33,11 @@ from fastapi.responses import (
 from app import __version__
 from app.admin import ai
 from app.admin.alerts import RULES
-from app.admin.auth import COOKIE, AdminUser, admin_user, check_csrf, client_address, current_user
+from app.admin.auth import COOKIE, ROLES, AdminUser, check_csrf, client_address, current_user, require_action
 from app.admin.managed_config import REGISTRY, SETTINGS, ConfigConflict
 from app.admin.managed_config import RULES as RULES_KIND
 from app.api import audit
+from app.api import permissions as perms
 from app.api.clients import key_hash
 from app.api.errors import ApiError
 from app.api.store import AuditEvent
@@ -121,6 +122,28 @@ async def logout(request: Request, user: AdminUser = Depends(current_user)):
     response = JSONResponse({"ok": True})
     response.delete_cookie(COOKIE, path="/admin")
     return response
+
+
+@router.get("/admin/api/users")
+def admin_users(request: Request, user: AdminUser = Depends(current_user)):
+    """The dashboard users (from ADMIN_USERS_FILE; never password hashes) and what each role may do."""
+    auth = rt(request).auth
+    revoked = auth.revoked()
+    return {"users": [{**u.public(), "sessionsEndedAt": revoked.get(u.username)} for u in auth.users().values()],
+            "roles": {r: sorted(a) for r, a in ROLES.items()}}
+
+
+@router.post("/admin/api/users/{username}/sessions/revoke")
+def revoke_sessions(request: Request, username: str, user: AdminUser = Depends(current_user)):
+    """End every session of `username` on every replica (anyone may end their own; others need security.write)."""
+    if username != user.username and "security.write" not in user.actions:
+        raise ApiError(403, "forbidden", f"your role ({user.role}) may not do this (security.write)")
+    auth = rt(request).auth
+    if username not in auth.users():
+        raise ApiError(404, "not_found", "no such dashboard user")
+    auth.revoke(username, user.username)
+    record(request, audit.ADMIN_SESSIONS_REVOKED, user, target=username)
+    return {"ok": True}
 
 
 @router.get("/admin/api/me")
@@ -282,6 +305,7 @@ def document(request: Request, doc_id: str, user: AdminUser = Depends(current_us
         live = {"status": job.status, "attempts": job.attempts, "createdAt": job.created_at,
                 "startedAt": job.started_at, "finishedAt": job.finished_at, "webhook": job.webhook,
                 "error": job.error, "callback": bool(job.callback_url), "resultTtlS": job.result_ttl_s,
+                "resultPurgedAt": job.result_purged_at,
                 "webhookNextAt": job.webhook_next_at, "clientId": job.owner}
     active = next((a for a in (getattr(request.app.state, "worker", None) and request.app.state.worker.active()
                                or []) if a["jobId"] == doc_id), None)
@@ -299,14 +323,30 @@ def _timeline(events: list[dict]) -> list[dict]:
     return out
 
 
+@router.post("/admin/api/documents/{job_id}/cancel")
+def cancel_document(request: Request, job_id: str, user: AdminUser = Depends(require_action("jobs.write"))):
+    store = request.app.state.store
+    job = store.get(job_id[:64])
+    if job is None:
+        raise ApiError(404, "not_found", "job not found (deleted or expired)")
+    done = store.cancel(job.id, AuditEvent(audit.CANCELLED, job.owner, job.id, request.state.request_id,
+                                           {"by": "admin", "actor": user.username}))
+    if done is None:
+        raise ApiError(409, "not_cancellable", "only a queued job can be cancelled")
+    if done.callback_url and getattr(request.app.state, "dispatcher", None):
+        request.app.state.dispatcher.wake()
+    record(request, audit.ADMIN_JOB_CANCELLED, user, job.id, client=job.owner)
+    return {"status": done.status}
+
+
 @router.delete("/admin/api/documents/{job_id}")
-def delete_document(request: Request, job_id: str, user: AdminUser = Depends(admin_user)):
+def delete_document(request: Request, job_id: str, user: AdminUser = Depends(require_action("jobs.write"))):
     store = request.app.state.store
     job = store.get(job_id[:64])
     if job is None:
         raise ApiError(404, "not_found", "job not found (already deleted or expired)")
     store.delete(job.id, AuditEvent(audit.DELETED, job.owner, job.id, request.state.request_id,
-                                    {"by": "admin", "actor": user.username}))
+                                    {"by": "admin", "actor": user.username}), by=f"admin:{user.username}")
     record(request, audit.ADMIN_JOB_DELETED, user, job.id, client=job.owner, status=job.status)
     return Response(status_code=204)
 
@@ -342,6 +382,27 @@ def _point(at: float, d: dict) -> dict:
             "gpu": [g.get("util") for g in d.get("gpus") or []],
             "vram": [g.get("memPercent") for g in d.get("gpus") or []],
             "active": (d.get("work") or {}).get("activeJobs")}
+
+
+@router.get("/admin/api/retention")
+def retention(request: Request, user: AdminUser = Depends(current_user)):
+    """The retention policies in force (global, per profile, per client) and what is stored now. Counts only."""
+    s, registry = request.app.state.settings, request.app.state.clients
+    try:
+        storage = rt(request).store.storage()
+    except Exception as e:  # noqa: BLE001 - e.g. no permission on a catalog view: show the policies anyway
+        log.warning("storage statistics failed error=%s", type(e).__name__)
+        storage = None
+    return {
+        "policies": {"resultTtlS": s.result_ttl_s, "jobRecordRetentionDays": s.job_record_retention_days,
+                     "auditRetentionDays": s.audit_retention_days, "logRetentionDays": s.log_retention_days,
+                     "sampleRetentionH": s.sample_retention_h},
+        "profiles": [{"name": p.name, "resultTtlS": p.result_ttl_s} for p in registry.profiles.values()
+                     if p.result_ttl_s is not None],
+        "clients": [{"id": c.id, "name": c.name, "resultTtlS": c.result_ttl_s} for c in registry.clients
+                    if c.result_ttl_s is not None],
+        "storage": storage, "jobStore": s.job_store,
+    }
 
 
 # =====================================================================================================================
@@ -382,11 +443,15 @@ def _health(c, usage: dict) -> tuple[str, list[str]]:
 
 def _client_view(c, registry, usage: dict, live: dict) -> dict:
     health, reasons = _health(c, usage)
-    return {"id": c.id, "name": c.name, "enabled": c.enabled, "scopes": sorted(c.scopes), "profiles": list(c.profiles),
+    return {"id": c.id, "name": c.name, "enabled": c.enabled, "scopes": sorted(c.scopes),
+            "permissions": sorted(c.permissions), "profiles": list(c.profiles),
             "keys": registry.key_count(c.id), "keyFingerprints": registry.key_fingerprints(c.id),
             "webhook": {"configured": bool(c.webhook_secret), "hosts": sorted(c.webhook_hosts),
                         "retryWindowS": c.webhook_retry_window_s},
-            "limits": {"maxQueuedJobs": c.max_queued_jobs, "extractConcurrent": c.extract_concurrent},
+            "limits": {"maxQueuedJobs": c.max_queued_jobs, "extractConcurrent": c.extract_concurrent,
+                       "ratePerMinute": c.rate_per_minute, "quotaPerDay": c.quota_per_day,
+                       "quotaPerMonth": c.quota_per_month},
+            "retention": {"resultTtlS": c.result_ttl_s},
             "usage": usage, "live": live or {"queued": 0, "processing": 0, "webhooksPending": 0},
             "health": health, "healthReasons": reasons}
 
@@ -471,6 +536,20 @@ def audit_log(request: Request, event: str | None = None, client: str | None = N
             "events": sorted(audit.EVENTS)}
 
 
+@router.get("/admin/api/requests")
+def requests_log(request: Request, client: str | None = None, route: str | None = None, status: int | None = None,
+                 requestId: str | None = None, kind: str | None = None, jobId: str | None = None,
+                 range: str = "24h", limit: int = Query(200, ge=1, le=2000),  # noqa: A002
+                 user: AdminUser = Depends(current_user)):
+    """The request log (one row per /v1 request, no content) and per-route latency percentiles and tokens."""
+    since, _, range_ = window(range)
+    rl = request.app.state.request_log
+    items = rl.query(since, limit=limit, client_id=client, route=route, status=status, request_id=requestId,
+                     kind=kind, job_id=jobId)
+    return {"range": range_, "enabled": rl.s.request_log_enabled, "dropped": rl.dropped,
+            "persistent": rl.pool is not None, "items": items, "routes": rl.stats(since, client)}
+
+
 @router.get("/admin/api/trace")
 def trace(request: Request, requestId: str | None = None, jobId: str | None = None,
           user: AdminUser = Depends(current_user)):
@@ -515,7 +594,7 @@ def config_settings(request: Request, user: AdminUser = Depends(current_user)):
 
 
 @router.put("/admin/api/config/settings")
-def save_settings(request: Request, body: dict = Body(...), user: AdminUser = Depends(admin_user)):
+def save_settings(request: Request, body: dict = Body(...), user: AdminUser = Depends(require_action("config.write"))):
     patch = body.get("patch")
     if not isinstance(patch, dict) or not patch:
         raise ApiError(422, "invalid_request", "patch must be a non-empty object")
@@ -549,10 +628,12 @@ def config_registry(request: Request, user: AdminUser = Depends(current_user)):
     for cid, c in (view.get("clients") or {}).items():
         if c.get("webhook"):
             c["webhook"]["secretStored"] = cid in secrets_
+        c["effectivePermissions"] = sorted(perms.effective(c.get("scopes") or ["documents", "extract"],
+                                                           c.get("permissions"), c.get("groups")))
     schema = [{"key": k, "type": str(f.annotation).replace("typing.", ""), "description": f.description or ""}
               for k, f in Profile.model_fields.items() if k != "name"]
     return {"editable": editable, "reason": reason, "source": source, "version": version, "registry": view,
-            "profileSchema": schema, "scopes": ["documents", "extract"],
+            "profileSchema": schema, "scopes": ["documents", "extract"], "permissionCatalog": perms.catalog(),
             "ruleSets": [MANAGED_PREFIX + n for n in cfg.rule_sets()], "persistent": cfg.store.persistent}
 
 
@@ -569,11 +650,12 @@ def _mutate_registry(request: Request, user: AdminUser, body: dict, change, comm
     return vid
 
 
-CLIENT_FIELDS = {"name", "scopes", "profiles", "webhook", "limits", "enabled"}
+CLIENT_FIELDS = {"name", "scopes", "permissions", "groups", "profiles", "webhook", "limits", "retention", "enabled"}
 
 
 @router.put("/admin/api/config/clients/{client_id}")
-def save_client(request: Request, client_id: str, body: dict = Body(...), user: AdminUser = Depends(admin_user)):
+def save_client(request: Request, client_id: str, body: dict = Body(...),
+                user: AdminUser = Depends(require_action("clients.write"))):
     spec = body.get("client")
     if not isinstance(spec, dict) or set(spec) - CLIENT_FIELDS:
         raise ApiError(422, "invalid_request", f"client must be an object with {', '.join(sorted(CLIENT_FIELDS))}")
@@ -607,7 +689,7 @@ def save_client(request: Request, client_id: str, body: dict = Body(...), user: 
 
 
 @router.delete("/admin/api/config/clients/{client_id}")
-def delete_client(request: Request, client_id: str, user: AdminUser = Depends(admin_user)):
+def delete_client(request: Request, client_id: str, user: AdminUser = Depends(require_action("clients.write"))):
     def change(content: dict) -> None:
         if client_id not in (content.get("clients") or {}):
             raise ConfigError(f"client {client_id} doesn't exist")
@@ -617,7 +699,7 @@ def delete_client(request: Request, client_id: str, user: AdminUser = Depends(ad
 
 
 @router.post("/admin/api/config/clients/{client_id}/keys")
-def create_key(request: Request, client_id: str, user: AdminUser = Depends(admin_user)):
+def create_key(request: Request, client_id: str, user: AdminUser = Depends(require_action("clients.write"))):
     key = secrets.token_urlsafe(32)
 
     def change(content: dict) -> None:
@@ -632,7 +714,8 @@ def create_key(request: Request, client_id: str, user: AdminUser = Depends(admin
 
 
 @router.delete("/admin/api/config/clients/{client_id}/keys/{fingerprint}")
-def revoke_key(request: Request, client_id: str, fingerprint: str, user: AdminUser = Depends(admin_user)):
+def revoke_key(request: Request, client_id: str, fingerprint: str,
+               user: AdminUser = Depends(require_action("clients.write"))):
     def change(content: dict) -> None:
         c = (content.get("clients") or {}).get(client_id)
         if c is None:
@@ -652,7 +735,7 @@ def revoke_key(request: Request, client_id: str, fingerprint: str, user: AdminUs
 
 @router.post("/admin/api/config/clients/{client_id}/webhook-secret")
 def create_webhook_secret(request: Request, client_id: str, body: dict = Body(default={}),
-                          user: AdminUser = Depends(admin_user)):
+                          user: AdminUser = Depends(require_action("clients.write"))):
     cfg = _cfg(request)
     content, _, _ = cfg.registry_content()
     c = (content.get("clients") or {}).get(client_id)
@@ -676,7 +759,8 @@ def create_webhook_secret(request: Request, client_id: str, body: dict = Body(de
 
 
 @router.put("/admin/api/config/profiles/{name}")
-def save_profile(request: Request, name: str, body: dict = Body(...), user: AdminUser = Depends(admin_user)):
+def save_profile(request: Request, name: str, body: dict = Body(...),
+                 user: AdminUser = Depends(require_action("config.write"))):
     spec = body.get("profile")
     if not isinstance(spec, dict):
         raise ApiError(422, "invalid_request", "profile must be an object")
@@ -688,7 +772,7 @@ def save_profile(request: Request, name: str, body: dict = Body(...), user: Admi
 
 
 @router.delete("/admin/api/config/profiles/{name}")
-def delete_profile(request: Request, name: str, user: AdminUser = Depends(admin_user)):
+def delete_profile(request: Request, name: str, user: AdminUser = Depends(require_action("config.write"))):
     def change(content: dict) -> None:
         if name not in (content.get("profiles") or {}):
             raise ConfigError(f"profile {name} doesn't exist")
@@ -742,7 +826,8 @@ def validate_rules(request: Request, body: dict = Body(...), user: AdminUser = D
 
 
 @router.put("/admin/api/config/rules/{name}")
-def save_rules(request: Request, name: str, body: dict = Body(...), user: AdminUser = Depends(admin_user)):
+def save_rules(request: Request, name: str, body: dict = Body(...),
+               user: AdminUser = Depends(require_action("config.write"))):
     try:
         vid = _cfg(request).save_rules(name, str(body.get("yaml") or ""), user.username,
                                        str(body.get("comment") or "")[:500], body.get("baseVersion"))
@@ -753,7 +838,7 @@ def save_rules(request: Request, name: str, body: dict = Body(...), user: AdminU
 
 
 @router.delete("/admin/api/config/rules/{name}")
-def delete_rules(request: Request, name: str, user: AdminUser = Depends(admin_user)):
+def delete_rules(request: Request, name: str, user: AdminUser = Depends(require_action("config.write"))):
     try:
         vid = _cfg(request).delete_rules(name, user.username)
     except ConfigError as e:
@@ -779,7 +864,11 @@ def config_version(request: Request, version_id: int, user: AdminUser = Depends(
 
 
 @router.post("/admin/api/config/versions/{version_id}/restore")
-def restore_version(request: Request, version_id: int, user: AdminUser = Depends(admin_user)):
+def restore_version(request: Request, version_id: int, user: AdminUser = Depends(current_user)):
+    old = _cfg(request).store.config_version(version_id)
+    need = "clients.write" if old and old["kind"] == REGISTRY else "config.write"
+    if need not in user.actions:
+        raise ApiError(403, "forbidden", f"your role ({user.role}) may not do this ({need})")
     try:
         vid = _cfg(request).restore(version_id, user.username)
     except KeyError:
@@ -792,7 +881,7 @@ def restore_version(request: Request, version_id: int, user: AdminUser = Depends
 
 
 @router.get("/admin/api/config/export/registry")
-def export_registry(request: Request, user: AdminUser = Depends(admin_user)):
+def export_registry(request: Request, user: AdminUser = Depends(require_action("clients.write"))):
     """The registry as a CLIENTS_FILE (key hashes only, no secrets), e.g. to keep it in version control."""
     content, version, source = _cfg(request).registry_content()
     header = (f"# Client registry exported from the admin dashboard ({source}, version {version or '-'}) on "
@@ -822,7 +911,7 @@ def alerts(request: Request, state: str | None = None, limit: int = Query(200, g
 
 
 @router.post("/admin/api/alerts/{alert_id}/ack")
-def ack_alert(request: Request, alert_id: int, user: AdminUser = Depends(admin_user)):
+def ack_alert(request: Request, alert_id: int, user: AdminUser = Depends(require_action("alerts.ack"))):
     if not rt(request).store.alert_ack(alert_id, user.username):
         raise ApiError(404, "not_found", "no open alert with this id")
     record(request, audit.ADMIN_ALERT_ACKED, user, alert=alert_id)

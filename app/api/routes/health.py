@@ -50,14 +50,15 @@ def health_ready(request: Request):
     worker = getattr(state, "worker", None)
     dispatcher = getattr(state, "dispatcher", None)
     ocr_ok = ocr_ready(state.settings)
-    worker_ok = worker is not None and worker.alive()
+    api_only = state.settings.service_role == "api"  # jobs run on worker replicas
+    worker_ok = api_only or (worker is not None and worker.alive())
     db_ok = state.store.ping()
     ok = ocr_ok and worker_ok and db_ok
     body = {
         "status": "ready" if ok else "not_ready",
         "version": __version__,
         "ocr": {"modelsPresent": ocr_ok},
-        "worker": {"alive": worker_ok},
+        "worker": {"alive": worker_ok, "role": state.settings.service_role},
         "store": {"backend": state.settings.job_store, "reachable": db_ok},
         "llm": llm_status(request),
         "jobs": state.store.counts() if db_ok else None,

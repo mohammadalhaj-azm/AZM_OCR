@@ -219,7 +219,9 @@ class Settings(BaseSettings):
     # client system. Empty = each API_KEYS entry is a client with all scopes and the global WEBHOOK_* settings.
     clients_file: str = ""
     upload_dir: Path = Path(tempfile.gettempdir()) / "ocr-id-service"
-    result_ttl_s: int = 3600  # finished jobs (and their results) are deleted after this
+    # A finished job's content (result, file name, caller metadata) is removed this long after it finished (a
+    # profile's or client's result_ttl_s replaces it). The job record (status, times, error) stays: see below.
+    result_ttl_s: int = 3600
     max_queued_jobs: int = 100
     worker_threads: int = 1  # OCR + LLM are CPU-bound; more threads rarely help on CPU
     # > 0: split jobs into an OCR stage (WORKER_THREADS threads) and an LLM stage (this many threads), so the next
@@ -231,6 +233,12 @@ class Settings(BaseSettings):
     extract_max_concurrent: int = 2  # more simultaneous /v1/extract requests get 503
     retry_after_s: int = 5  # Retry-After header on 503 (queue full / busy)
     max_wait_s: int = 30  # longest long-poll allowed by GET /v1/jobs/{id}?wait=
+    # Endpoints switched off for every client (503 api_disabled), comma-separated permission ids
+    # (app/api/permissions.py), e.g. "handwriting.run,arbitrator.eligibility". Editable live in the dashboard.
+    disabled_apis: str = ""
+    # Request log (app/api/requestlog.py): one row per /v1 request, no content; kept this many days (0 = forever)
+    request_log_enabled: bool = True
+    request_log_retention_days: int = 30
     metrics_enabled: bool = True  # Prometheus text format at GET /metrics (no API key: keep it internal)
 
     # Job store. memory = single process, lost on restart. postgres = durable, shared by all replicas.
@@ -240,10 +248,28 @@ class Settings(BaseSettings):
     db_poll_s: float = 0.5  # idle workers check the queue this often
     job_stale_s: int = 120  # a processing job without a worker heartbeat for this long is re-queued
     job_max_attempts: int = 2  # after this many claims a job fails with worker_lost (protects against crashing files)
+    # A job processing longer than this fails with `timeout` (0 = no limit). Python can't stop the thread: it keeps
+    # its worker slot until it returns, and its late result is discarded.
+    job_max_runtime_s: int = 0
+    # all: API + job worker + webhooks in one process (default). api: serves requests only (no worker; needs the
+    # postgres store and at least one worker replica). worker: processes jobs and sends webhooks (and still answers
+    # /health, so probes work). Lets the API and the workers scale separately (deploy/k8s/optional).
+    service_role: Literal["all", "api", "worker"] = "all"
+    # Circuit breaker per model server (app/breaker.py): after this many failures in a row, calls fail at once for
+    # LLM_BREAKER_OPEN_S seconds instead of waiting for timeouts (jobs go on without the model, as when it is down).
+    # 0 = off.
+    llm_breaker_failures: int = 5
+    llm_breaker_open_s: float = 30.0
     # base64 of 32 random bytes: encrypts uploads, results, file names and metadata stored by the postgres store
     # (and keys the externalId hash in the audit trail)
     result_encryption_key: str = ""
+    # Key rotation: the previous key(s), comma-separated, still used to open stored data (app/api/sealer.py); run
+    # `python -m app.cli reseal`, then remove them
+    result_encryption_old_keys: str = ""
     audit_retention_days: int = 365  # audit events older than this are deleted; 0 = keep them forever
+    # Job records (no content: status, times, error, client, size) finished or deleted longer ago than this are
+    # deleted; 0 = keep them forever (PostgreSQL store)
+    job_record_retention_days: int = 0
 
     # Webhooks: POST {jobId, status} on completion, signed with HMAC-SHA256. Deliveries live in the job store (an
     # outbox), so retries survive restarts and any replica sends them.

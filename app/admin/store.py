@@ -141,6 +141,11 @@ class AdminStore(ABC):
     def db_info(self) -> dict | None:
         return None
 
+    @abstractmethod
+    def storage(self) -> dict:
+        """What the service stores: {tables: [{name, bytes, rows}] (largest first, PostgreSQL only), jobs: {records,
+        resultsHeld, resultsExpired, deleted, oldestRecordAt}, uploads: {count, bytes}}. Counts, never content."""
+
     # --- replica samples -------------------------------------------------------------------------------------
     @abstractmethod
     def write_sample(self, instance: str, data: dict) -> None: ...
@@ -241,6 +246,7 @@ class MemoryAdminStore(AdminStore):
                 finals[e["jobId"]] = e
         with self.jobs._lock:
             live = {j.id: j.status for j in self.jobs._jobs.values()}
+            purged = {j.id for j in self.jobs._jobs.values() if j.result_purged_at is not None}
         out = []
         for e in reversed(events):
             if not self._is_doc_event(e):
@@ -261,6 +267,9 @@ class MemoryAdminStore(AdminStore):
             if (kind and doc["kind"] != kind or status and doc["status"] != status
                     or doc_type and doc["docType"] != doc_type or error and doc["errorCode"] != error):
                 continue
+            jid = e["jobId"] if doc["kind"] == "job" else None
+            doc["content"] = None if jid is None else ("expired" if jid in purged else "kept" if jid in live
+                                                        else "gone")
             out.append(doc | {"cursor": e["id"]})
             if len(out) >= limit:
                 break
@@ -390,6 +399,16 @@ class MemoryAdminStore(AdminStore):
         return out
 
     # --- samples ---------------------------------------------------------------------------------------------
+    def storage(self) -> dict:
+        with self.jobs._lock:
+            jobs = list(self.jobs._jobs.values())
+        expired = sum(1 for j in jobs if j.result_purged_at is not None)
+        files = list(self.jobs.upload_dir.glob("*.upload")) if self.jobs.upload_dir.is_dir() else []
+        return {"tables": [], "jobs": {"records": len(jobs), "resultsHeld": len(jobs) - expired,
+                                       "resultsExpired": expired, "deleted": 0,
+                                       "oldestRecordAt": min((j.created_at for j in jobs), default=None)},
+                "uploads": {"count": len(files), "bytes": sum(f.stat().st_size for f in files if f.exists())}}
+
     def write_sample(self, instance, data) -> None:
         with self._lock:
             self._samples.append({"instance": instance, "at": time.time(), "data": data})
@@ -589,9 +608,11 @@ class PgAdminStore(AdminStore):
             SELECT * FROM (
               SELECT r.id, extract(epoch from r.at)::float8 AS at, r.event, r.client_id, r.job_id, r.request_id,
                      r.data, f.id AS fid, f.event AS fevent, extract(epoch from f.at)::float8 AS fat, f.data AS fdata,
-                     j.status AS live,
+                     j.status AS live, j.id IS NOT NULL AS has_record,
+                     j.result_purged_at IS NOT NULL AS purged, j.deleted_at IS NOT NULL AS jdeleted,
                      CASE WHEN r.event = 'extract.done' THEN 'done' WHEN r.event = 'request.error' THEN 'rejected'
                           WHEN f.event = 'job.done' THEN 'done' WHEN f.event = 'job.failed' THEN 'failed'
+                          WHEN j.deleted_at IS NOT NULL THEN 'deleted'
                           ELSE coalesce(j.status, 'deleted') END AS status
               FROM ocr_audit_events r
               LEFT JOIN LATERAL (SELECT e.id, e.event, e.at, e.data FROM ocr_audit_events e
@@ -605,7 +626,11 @@ class PgAdminStore(AdminStore):
         for r in self._all(sql, (*params, *oparams, limit)):
             final = ({"id": r["fid"], "event": r["fevent"], "at": r["fat"], "data": r["fdata"]}
                      if r["fevent"] else None)
-            out.append(document_view(_event(r), final, r["live"]) | {"cursor": r["id"]})
+            doc = document_view(_event(r), final, "deleted" if r["jdeleted"] else r["live"])
+            # the job's content: kept, expired (result TTL), deleted (client/admin), gone (record deleted)
+            doc["content"] = None if doc["kind"] != "job" else (
+                "deleted" if r["jdeleted"] else "expired" if r["purged"] else "kept" if r["has_record"] else "gone")
+            out.append(doc | {"cursor": r["id"]})
         return out
 
     def event(self, event_id) -> dict | None:
@@ -746,7 +771,8 @@ class PgAdminStore(AdminStore):
     def live_by_owner(self) -> dict:
         rows = self._all("SELECT owner, count(*) FILTER (WHERE status = 'queued') AS queued, "
                          "count(*) FILTER (WHERE status = 'processing') AS processing, "
-                         "count(*) FILTER (WHERE webhook_next_at IS NOT NULL) AS pending FROM ocr_jobs GROUP BY owner")
+                         "count(*) FILTER (WHERE webhook_next_at IS NOT NULL) AS pending FROM ocr_jobs "
+                         "WHERE status IN ('queued', 'processing') OR webhook_next_at IS NOT NULL GROUP BY owner")
         return {r["owner"]: {"queued": r["queued"], "processing": r["processing"], "webhooksPending": r["pending"]}
                 for r in rows}
 
@@ -763,6 +789,25 @@ class PgAdminStore(AdminStore):
                 "waiting": stats.get("requests_waiting", 0)}
         return {"sizeBytes": row["size"], "connections": row["conns"], "maxConnections": row["max_conns"],
                 "version": row["version"], "pool": pool}
+
+    def storage(self) -> dict:
+        tables = self._all(
+            "SELECT c.relname AS name, pg_total_relation_size(c.oid) AS bytes, "
+            "greatest(c.reltuples, 0)::bigint AS rows "
+            "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p') "
+            "AND c.relname LIKE %s AND n.nspname = ANY(current_schemas(false)) ORDER BY 2 DESC", (r"ocr\_%",))
+        jobs = self._all(
+            "SELECT count(*) AS records, "
+            "count(*) FILTER (WHERE result_purged_at IS NULL AND deleted_at IS NULL) AS held, "
+            "count(*) FILTER (WHERE result_purged_at IS NOT NULL AND deleted_at IS NULL) AS expired, "
+            "count(*) FILTER (WHERE deleted_at IS NOT NULL) AS deleted, "
+            "extract(epoch from min(created_at))::float8 AS oldest FROM ocr_jobs")[0]
+        uploads = self._all("SELECT count(*) AS n, coalesce(sum(pg_column_size(data)), 0)::bigint AS bytes "
+                            "FROM ocr_job_uploads")[0]
+        return {"tables": [dict(t) for t in tables],
+                "jobs": {"records": jobs["records"], "resultsHeld": jobs["held"], "resultsExpired": jobs["expired"],
+                         "deleted": jobs["deleted"], "oldestRecordAt": jobs["oldest"]},
+                "uploads": {"count": uploads["n"], "bytes": uploads["bytes"]}}
 
     # --- samples ---------------------------------------------------------------------------------------------
     def write_sample(self, instance, data) -> None:

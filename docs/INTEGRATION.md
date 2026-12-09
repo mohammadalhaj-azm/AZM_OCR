@@ -194,10 +194,17 @@ When `done`, the response also contains the [result fields](#7-result-format), i
 When `failed`, it contains `"error": {"code": "...", "message": "..."}`.
 If you gave a `callbackUrl`, it also contains `"webhook": {"state": "pending"|"delivered"|"failed", "attempts": N}`.
 
-Errors: `401`, `404 not_found` (unknown or expired job, or a job of another client).
+Errors: `401`, `404 not_found` (unknown or deleted job, or a job of another client), `410 result_expired` (the job
+finished, but its result was removed after the retention time: `RESULT_TTL_S`, 1 hour by default, or the time agreed
+for your client).
 
 ### `DELETE /v1/jobs/{jobId}`: delete a job and its result now
-`204 No Content`. Please call this **as soon as you have stored the result**. Otherwise the result is deleted automatically 1 hour after the job finishes.
+`204 No Content`. Please call this **as soon as you have stored the result**. Otherwise the result is deleted automatically after the retention time (1 hour after the job finishes by default). The result, file name and metadata are removed at once; the service keeps a record without content (status and times) for its audit trail.
+
+### `POST /v1/jobs/{jobId}/cancel`: cancel a queued job
+`200` with the job (now `status: "failed"`, `error.code: "cancelled"`). Only a job that no worker has taken yet can be
+cancelled; its file is deleted and its webhook (if any) is sent. A job already processing or finished answers
+`409 not_cancellable`.
 
 ### Health endpoints (no key)
 | Endpoint | Use |
@@ -346,18 +353,23 @@ Every error has the same shape:
 | 400 | `callback_not_allowed` | The callback host isn't allow-listed. Ask us to add it |
 | 401 | `unauthorized` | Wrong, missing or disabled `X-Api-Key` |
 | 403 | `forbidden` | Your key may not use this endpoint or the requested `profile` (or the profile returns no text and you called `/v1/extract`). Ask us if you need it |
-| 404 | `not_found` | Unknown or expired job, or a job of another client |
+| 404 | `not_found` | Unknown or deleted job, or a job of another client |
+| 410 | `result_expired` | The job finished, but its result was removed after the retention time |
 | 409 | `idempotency_conflict` | The `Idempotency-Key` was reused for a different file. Use a new key |
+| 409 | `not_cancellable` | The job is already processing or finished (cancel) |
+| 429 | `rate_limited`, `quota_exceeded` | Over your key's requests per minute, or its daily / monthly quota (only if agreed with us). **Retry after `Retry-After`** |
 | 413 | `too_large`, `too_many_pages` | Over 20 MB or over the page limit. For `/v1/extract`, send it to `/v1/documents` instead |
 | 415 | `unsupported_type` | Not PDF, DOCX, JPG, PNG, WEBP or TIFF |
 | 422 | `invalid_request` | A field is missing or malformed (e.g. `metadata` isn't a JSON object) |
 | 500 | `internal_error` | Processing failed (no details, by design). Report it with the `requestId` |
 | 503 | `queue_full`, `busy` | Temporary overload. **Retry after the `Retry-After` header** (seconds) |
+| 503 | `api_disabled` | We switched this endpoint off. Don't retry; contact us |
 
-A **failed job** (`status: "failed"`) uses the same codes in `error.code`, plus `worker_lost` (the file repeatedly crashed processing).
+A **failed job** (`status: "failed"`) uses the same codes in `error.code`, plus `worker_lost` (the file repeatedly crashed processing), `cancelled` (you or we cancelled it before
+processing), `deleted` (deleted before it finished) and `timeout` (processing took longer than the agreed limit).
 
 **Retry rules:**
-- Retry **`503`** (after `Retry-After`) and **network errors / timeouts**, using exponential backoff with a cap (e.g. 5 attempts).
+- Retry **`503`** (except `api_disabled`) and **`429`** (after `Retry-After`) and **network errors / timeouts**, using exponential backoff with a cap (e.g. 5 attempts).
 - **Don't retry other `4xx`.** Fix the request instead.
 - Always send an **`Idempotency-Key`** on `POST /v1/documents` (e.g. `<your-record-id>-<document-no>`), so a retry after a timeout never creates a duplicate job.
 
@@ -375,7 +387,8 @@ These are the defaults. We may change them for your integration, so ask us if yo
 | Concurrent `/v1/extract` requests (whole service) | 2 (more → `503 busy`) |
 | Queued jobs (whole service) | 100 (more → `503 queue_full`) |
 | Longest `wait=` on `GET /v1/jobs` | 30 s |
-| Result retention after the job finishes | 1 hour (then `404`) |
+| Result retention after the job finishes | 1 hour (then `410 result_expired`) |
+| Requests per minute / per day / per month | none, unless agreed (then `429`) |
 | Webhook timeout / retries | 10 s per attempt / retried for up to 24 h |
 | `externalId` / `metadata` | 128 characters / 2 KB JSON object |
 
