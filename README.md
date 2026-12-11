@@ -1203,7 +1203,7 @@ pipeline `v1.6`). It is far too slow on this CPU, so use it with a GPU:
 1. On the GPU server, start the VLM inference server (vLLM backend; vLLM doesn't run natively on Windows):
    ```bash
    pip install "paddleocr[doc-parser]"
-   paddleocr genai_server --model_name PaddleOCR-VL-1.6-0.9B --host 0.0.0.0 --port 8118 --backend vllm
+   paddleocr genai_server --model_name PaddleOCR-VL-1.8-0.9B --host 0.0.0.0 --port 8118 --backend vllm
    ```
 2. Add an engine next to `app/ocr/engine.py` with the same interface, `recognize(img) -> OcrOutput(text, confidence, boxes)`:
    ```python
