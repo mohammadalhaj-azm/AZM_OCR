@@ -7,8 +7,8 @@
 3. Checks by the service itself, never trusting the model: every evidence quote must be found on its page, and a
    `relevant` decision without one verified quote becomes `insufficient_information`.
 4. A confidence computed by the service from that check (`_confidence`), never reported by the model itself.
-5. The document number (رقم القضية or رقم الصك) the model copied is kept only when found in the text, on a page that
-   names a case or a deed (`verify_number`); otherwise null.
+5. The document number (رقم الدعوى، رقم القضية، رقم المنازعة، رقم الصك) the model copied is kept only when found in
+   the text, on a page that names a claim, case, dispute or deed (`verify_number`); otherwise null.
 6. The caller's `name`, if given, is looked for in the text by the service itself (`find_name`), never by the model:
    its words in order, up to NAME_GAP other words between two of them.
 
@@ -105,13 +105,14 @@ def _page_keys(pages: list[dict]) -> dict[int, list[str]]:
 
 
 _NUMBER = re.compile(r"[0-9](?:[0-9/\-.]*[0-9])?")  # after match_key, digits are Western
-# A page names a case or a deed: قضية / القضيه / قضايا / الدعوى / case, صك / الصك / deed
-_LABEL = re.compile(r"قضي|قضاي|دعوى|دعوي|صك|\bcase\b|\bdeed\b")
+# A page names a claim, case, dispute or deed (after match_key: ة -> ه, ى -> ي): الدعوى / الدعوة, القضية / قضايا,
+# المنازعة / النزاع, الصك, and the English words
+_LABEL = re.compile(r"دعوي|دعوه|قضي|قضاي|منازع|نزاع|صك|\b(?:case|claim|dispute|deed)s?\b")
 
 
 def verify_number(value: str, keys: dict[int, list[str]]) -> str | None:
-    """The number (Western digits) when it occurs as a whole number in the text of a page that also names a case or a
-    deed, else None. The model's number is never trusted on its own."""
+    """The number (Western digits) when it occurs as a whole number in the text of a page that also names a claim,
+    case, dispute or deed, else None. The model's number is never trusted on its own."""
     found = _NUMBER.findall(guards.match_key(value))
     if len(found) != 1:
         return None  # nothing, or several numbers
@@ -186,7 +187,7 @@ def decide(pages: list[dict], svc: Services, settings) -> tuple[dict, str | None
 
 def assess(data: bytes, filename: str, svc: Services, max_pages: int | None = None,
            profile: Profile | dict | None = None, name: str | None = None) -> dict:
-    """The endpoint's result. `name`: look for it in the text (nameFound / namePages; null when not given).
+    """The endpoint's result. `name`: look for it in the text (nameFound; null when not given).
     Raises FileRejected for unusable uploads, PrintedUnavailable when
     PRINTED_AR_FALLBACK=fail and an Arabic page could not be read by Nuqta, LlmError when the text model fails."""
     t0 = time.perf_counter()
@@ -200,9 +201,7 @@ def assess(data: bytes, filename: str, svc: Services, max_pages: int | None = No
     if any("printed_ar_unavailable" in p["warnings"] for p in routed.pages):
         warnings.append("printed_ar_unavailable")  # Arabic pages read by PaddleOCR only: less reliable text
     verdict["confidence"], verdict["confidenceLevel"] = confidence(verdict["status"], verdict["evidence"], warnings)
-    name_pages = find_name(name, _page_keys(routed.pages)) if name else None
-    verdict["nameFound"] = None if name_pages is None else bool(name_pages)
-    verdict["namePages"] = name_pages
+    verdict["nameFound"] = bool(find_name(name, _page_keys(routed.pages))) if name else None
     processing = provenance(Extracted(filename, ex, False, t0, False, prof, settings, routed), None, None)
     if model:
         processing["llm"] = model

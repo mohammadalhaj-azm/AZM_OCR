@@ -58,10 +58,11 @@ def _facts(result: dict) -> dict:
                          "(`verified`); a `relevant` decision without one verified quote is returned as "
                          "`insufficient_information`. At most `EXTRACT_MAX_PAGES` pages; shares "
                          "`EXTRACT_MAX_CONCURRENT` with `/v1/extract`. The file is processed in memory only. "
-                         "`reasonEn` / `reasonAr`: the reason in English and Arabic. `documentNumber` (رقم القضية or "
-                         "رقم الصك): read by the text LLM, returned only when found in the text on a page that names "
-                         "a case or a deed, else null. `name` (optional): the service looks for it in "
-                         "the text itself (`nameFound`, `namePages`; null when no name is sent).")
+                         "`reasonEn` / `reasonAr`: the reason in English and Arabic. `documentNumber`: the "
+                         "document's own number (رقم الدعوى، رقم القضية، رقم المنازعة or رقم الصك), read by the text "
+                         "LLM and returned only when found in the text on a page that names a claim, case, dispute or "
+                         "deed, else null. `name` (optional): the service looks for it in the text itself "
+                         "(`nameFound`; null when no name is sent).")
 async def arbitrator_eligibility(
         request: Request, file: UploadFile = File(...),
         profile: str | None = Form(None, description="Processing profile: one of your client's (default: its first)"),
