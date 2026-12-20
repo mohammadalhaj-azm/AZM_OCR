@@ -41,8 +41,7 @@ router = APIRouter()
 def _facts(result: dict) -> dict:
     """Metadata only: never text, quotes, reasons, numbers, the caller's name or file names."""
     return {"pages": result["file"]["pages"], "status": result["status"], "confidence": result["confidence"],
-            "nameFound": result["nameFound"], "caseNumber": result["caseNumber"] is not None,
-            "deedNumber": result["deedNumber"] is not None,
+            "nameFound": result["nameFound"], "documentNumber": result["documentNumber"] is not None,
             "evidence": len(result["evidence"]),
             "verified": sum(1 for e in result["evidence"] if e["verified"]), "warnings": result.get("warnings", []),
             "model": result["processing"].get("llm")}
@@ -59,9 +58,9 @@ def _facts(result: dict) -> dict:
                          "(`verified`); a `relevant` decision without one verified quote is returned as "
                          "`insufficient_information`. At most `EXTRACT_MAX_PAGES` pages; shares "
                          "`EXTRACT_MAX_CONCURRENT` with `/v1/extract`. The file is processed in memory only. "
-                         "`reasonEn` / `reasonAr`: the reason in English and Arabic. `caseNumber` (رقم القضية) and "
-                         "`deedNumber` (رقم الصك): read by the text LLM, returned only when found in the text on a "
-                         "page that names a case / deed, else null. `name` (optional): the service looks for it in "
+                         "`reasonEn` / `reasonAr`: the reason in English and Arabic. `documentNumber` (رقم القضية or "
+                         "رقم الصك): read by the text LLM, returned only when found in the text on a page that names "
+                         "a case or a deed, else null. `name` (optional): the service looks for it in "
                          "the text itself (`nameFound`, `namePages`; null when no name is sent).")
 async def arbitrator_eligibility(
         request: Request, file: UploadFile = File(...),

@@ -392,13 +392,10 @@ class ArbitratorEligibilityResult(_Out):
     reasonEn: str = Field(description="Why, in English (from the text LLM, or the service's own wording)")
     reasonAr: str | None = Field(description="Why, in Arabic (from the text LLM, or the service's own wording); "
                                              "null when the model gave none")
-    reason: str = Field(description="Same as reasonEn (kept for existing clients)")
-    caseNumber: str | None = Field(
-        description="رقم القضية, Western digits (e.g. 4512/1445): read by the text LLM and returned only when it "
-                    "occurs in the text of a page that names a case (قضية، دعوى، case); otherwise null")
-    deedNumber: str | None = Field(
-        description="رقم الصك, Western digits: read by the text LLM and returned only when it occurs in the text of a "
-                    "page that names a deed (صك، deed); otherwise null")
+    documentNumber: str | None = Field(
+        description="The document's case number (رقم القضية) or deed number (رقم الصك), Western digits (e.g. "
+                    "4512/1445): read by the text LLM and returned only when it occurs in the text of a page that "
+                    "names a case or a deed (قضية، دعوى، صك، case, deed); otherwise null")
     nameFound: bool | None = Field(
         description="Whether the `name` sent is in the document text, checked by the service (not the model): its "
                     "words in order, with up to 2 other words between two of them, بن / ابن / بنت not counted (so "

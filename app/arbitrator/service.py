@@ -7,8 +7,8 @@
 3. Checks by the service itself, never trusting the model: every evidence quote must be found on its page, and a
    `relevant` decision without one verified quote becomes `insufficient_information`.
 4. A confidence computed by the service from that check (`_confidence`), never reported by the model itself.
-5. The case number (رقم القضية) and deed number (رقم الصك) the model copied are kept only when found in the text, on a
-   page that names a case / deed (`verify_number`); otherwise null.
+5. The document number (رقم القضية or رقم الصك) the model copied is kept only when found in the text, on a page that
+   names a case or a deed (`verify_number`); otherwise null.
 6. The caller's `name`, if given, is looked for in the text by the service itself (`find_name`), never by the model:
    its words in order, up to NAME_GAP other words between two of them.
 
@@ -92,9 +92,9 @@ def _parse(d: dict) -> dict:
     if decision not in prompts.DECISIONS:
         raise ValueError("decision")
     evidence = [{"page": int(e["page"]), "quote": str(e["quote"]).strip()} for e in d.get("evidence") or []]
-    return {"decision": decision, "reason": str(d.get("reason") or "").strip(),
+    return {"decision": decision, "reasonEn": str(d.get("reasonEn") or "").strip(),
             "reasonAr": str(d.get("reasonAr") or "").strip(),
-            "caseNumber": str(d.get("caseNumber") or "").strip(), "deedNumber": str(d.get("deedNumber") or "").strip(),
+            "documentNumber": str(d.get("documentNumber") or "").strip(),
             "evidence": [e for e in evidence if e["quote"]][:prompts.MAX_EVIDENCE]}
 
 
@@ -105,20 +105,21 @@ def _page_keys(pages: list[dict]) -> dict[int, list[str]]:
 
 
 _NUMBER = re.compile(r"[0-9](?:[0-9/\-.]*[0-9])?")  # after match_key, digits are Western
-# A page names the number's kind: قضية / القضيه / قضايا / الدعوى, Case; صك / الصك, Deed
-_LABELS = {"case": re.compile(r"قضي|قضاي|دعوى|دعوي|\bcase\b"), "deed": re.compile(r"صك|\bdeed\b")}
+# A page names a case or a deed: قضية / القضيه / قضايا / الدعوى / case, صك / الصك / deed
+_LABEL = re.compile(r"قضي|قضاي|دعوى|دعوي|صك|\bcase\b|\bdeed\b")
 
 
-def verify_number(value: str, kind: str, keys: dict[int, list[str]]) -> str | None:
-    """The number (Western digits) when it occurs as a whole number in the text of a page that also names its kind
-    (case / deed), else None. The model's number is never trusted on its own."""
+def verify_number(value: str, keys: dict[int, list[str]]) -> str | None:
+    """The number (Western digits) when it occurs as a whole number in the text of a page that also names a case or a
+    deed, else None. The model's number is never trusted on its own."""
     found = _NUMBER.findall(guards.match_key(value))
     if len(found) != 1:
         return None  # nothing, or several numbers
     number = found[0]
-    whole = re.compile(rf"(?<![0-9]){re.escape(number)}(?![0-9])")
+    # a whole number: not part of a longer one such as 4512 in 4512/1445
+    whole = re.compile(rf"(?<![0-9])(?<![0-9][/\-.]){re.escape(number)}(?![/\-.]?[0-9])")
     for texts in keys.values():
-        if any(whole.search(t) and _LABELS[kind].search(t) for t in texts):
+        if any(whole.search(t) and _LABEL.search(t) for t in texts):
             return number
     return None
 
@@ -156,8 +157,8 @@ def _verify(evidence: list[dict], pages: list[dict]) -> list[dict]:
 
 
 def decide(pages: list[dict], svc: Services, settings) -> tuple[dict, str | None, list[str], int]:
-    """({isRelevant, status, reasonEn, reasonAr, reason, caseNumber, deedNumber, evidence}, the text model if it was
-    asked, warnings, LLM ms).
+    """({isRelevant, status, reasonEn, reasonAr, documentNumber, evidence}, the text model if it was asked, warnings,
+    LLM ms).
     Raises LlmError when the text model is disabled, unreachable or its reply is unusable."""
     warnings: list[str] = []
     given, truncated = _context(pages, settings.answer_context_chars)
@@ -165,8 +166,7 @@ def decide(pages: list[dict], svc: Services, settings) -> tuple[dict, str | None
         warnings.append("context_truncated")
     if not given:
         return {"isRelevant": False, "status": "insufficient_information", "reasonEn": NO_TEXT,
-                "reasonAr": NO_TEXT_AR, "reason": NO_TEXT, "caseNumber": None, "deedNumber": None,
-                "evidence": []}, None, warnings, 0
+                "reasonAr": NO_TEXT_AR, "documentNumber": None, "evidence": []}, None, warnings, 0
     alm = AnswerLlm(svc.llm, settings)
     if not alm.text_available():
         raise LlmError("the text model is disabled (LLM_ENABLED=false)")
@@ -176,13 +176,11 @@ def decide(pages: list[dict], svc: Services, settings) -> tuple[dict, str | None
                             settings.answer_max_tokens, _parse)
     ms = round((time.perf_counter() - t0) * 1000)
     evidence = _verify(got["evidence"], pages)
-    status, reason, reason_ar = got["decision"], got["reason"], got["reasonAr"]
+    status, reason, reason_ar = got["decision"], got["reasonEn"], got["reasonAr"]
     if status == "relevant" and not any(e["verified"] for e in evidence):
         status, reason, reason_ar = "insufficient_information", UNVERIFIED, UNVERIFIED_AR
-    keys = _page_keys(pages)
     return {"isRelevant": status == "relevant", "status": status, "reasonEn": reason, "reasonAr": reason_ar or None,
-            "reason": reason, "caseNumber": verify_number(got["caseNumber"], "case", keys),
-            "deedNumber": verify_number(got["deedNumber"], "deed", keys), "evidence": evidence}, \
+            "documentNumber": verify_number(got["documentNumber"], _page_keys(pages)), "evidence": evidence}, \
         alm.text_model, warnings, ms
 
 
