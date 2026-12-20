@@ -16,10 +16,12 @@ CV = [("المحامي سامي الأحمد", 0.95), ("محكم معتمد لد
 NUQTA_CV = "المحامي سامي الأحمد\nمحكم معتمد لدى مركز التحكيم التجاري\nرئيس هيئة التحكيم في ١٢ قضية"
 
 
-def reply(decision="relevant", reason="The document lists arbitration cases.", evidence=None):
+def reply(decision="relevant", reason="The document lists arbitration cases.", evidence=None,
+          reason_ar="يذكر المستند قضايا تحكيم.", case="", deed=""):
     if evidence is None:
         evidence = [{"page": 1, "quote": "محكم معتمد لدى مركز التحكيم التجاري"}]
-    return {"evidence": evidence, "decision": decision, "reason": reason}
+    return {"evidence": evidence, "caseNumber": case, "deedNumber": deed, "decision": decision, "reason": reason,
+            "reasonAr": reason_ar}
 
 
 def post(client, data=None, headers=H, **form):
@@ -44,7 +46,10 @@ def test_relevant_with_verified_evidence(arb_client):
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["isRelevant"] is True and body["status"] == "relevant"
-    assert body["reason"] == "The document lists arbitration cases."
+    assert body["reason"] == body["reasonEn"] == "The document lists arbitration cases."
+    assert body["reasonAr"] == "يذكر المستند قضايا تحكيم."
+    assert body["caseNumber"] is None and body["deedNumber"] is None  # the model gave none
+    assert body["nameFound"] is None and body["namePages"] is None  # no name sent
     assert body["evidence"] == [{"page": 1, "quote": "محكم معتمد لدى مركز التحكيم التجاري", "verified": True}]
     assert body["processing"]["llm"] == "qwen3:8b" and body["processing"]["printed"]["used"] is True
     assert body["file"]["pages"] == 1 and "warnings" not in body
@@ -83,6 +88,7 @@ def test_unverified_evidence_is_not_trusted(arb_client):
     body = post(c).json()
     assert body["isRelevant"] is False and body["status"] == "insufficient_information"
     assert "was found in the document" in body["reason"] and "none of the evidence" in body["reason"]
+    assert body["reasonAr"].startswith("رأى النموذج النصي")  # the service's own wording, in Arabic too
     assert [e["verified"] for e in body["evidence"]] == [False, False]
 
 
@@ -91,6 +97,8 @@ def test_blank_document_needs_no_llm(arb_client):
     body = post(c).json()
     assert body["status"] == "insufficient_information" and body["evidence"] == []
     assert server.calls == [] and "llm" not in body["processing"]
+    assert body["reasonEn"] and body["reasonAr"] == "تعذّرت قراءة أي نص من المستند، لذلك لا يمكن تقييمه."
+    assert body["caseNumber"] is None and body["deedNumber"] is None
 
 
 def test_llm_down_is_503(arb_client):
@@ -173,3 +181,71 @@ def test_court_is_not_an_arbitration_term():
     assert mentions_arbitration("Sole arbitrator") and mentions_arbitration("هيئة التحكيم")
     assert not mentions_arbitration("محكمة الاستئناف بمنطقة مكة") and not mentions_arbitration("بالمحكمة")
 
+
+
+# --- reasonAr, case / deed numbers (رقم القضية / رقم الصك) and the caller's name ------------------------------------
+# An award deed page: Arabic-Indic digits as Nuqta reads them, Western digits in PaddleOCR's reading
+DEED = [("صك حكم تحكيم", 0.95), ("رقم القضية: 4512/1445", 0.94), ("رقم الصك: 430198765", 0.94),
+        ("المحكم الفرد: عبد الله بن محمد الأحمد", 0.93)]
+NUQTA_DEED = "صك حكم تحكيم\nرقم القضية: ٤٥١٢/١٤٤٥\nرقم الصك: ٤٣٠١٩٨٧٦٥\nالمحكم الفرد: عبد الله بن محمد الأحمد"
+DEED_QUOTES = [{"page": 1, "quote": "صك حكم تحكيم"}]
+
+
+def deed_client(arb_client, **kw):
+    server = FakeLlmServer(arbitrator_relevance=reply(evidence=DEED_QUOTES, **kw))
+    return arb_client(engine=FakeEngine(ocr(DEED)), nuqta=StubNuqta(NUQTA_DEED), server=server)[0]
+
+
+def test_case_and_deed_numbers_found_in_the_text(arb_client):
+    c = deed_client(arb_client, case="٤٥١٢/١٤٤٥", deed="430198765")
+    body = post(c).json()
+    assert body["caseNumber"] == "4512/1445" and body["deedNumber"] == "430198765"  # Western digits
+    assert ArbitratorEligibilityResult.model_validate(body).model_dump() == body
+
+
+@pytest.mark.parametrize("case, deed", [("4512/1446", "43019876"), ("رقم القضية", "١٢٣ و ٤٥٦"), ("", "")])
+def test_numbers_not_in_the_text_are_null(arb_client, case, deed):
+    body = post(deed_client(arb_client, case=case, deed=deed)).json()  # made up, cut short, not a number, none
+    assert body["caseNumber"] is None and body["deedNumber"] is None
+
+
+def test_a_number_needs_its_label_on_the_page():
+    from app.arbitrator.service import verify_number
+
+    keys = {1: ["رقم القضيه: 4512/1445"], 2: ["فاتوره رقم 777"]}
+    assert verify_number("4512/1445", "case", keys) == "4512/1445"
+    assert verify_number("4512/1445", "deed", keys) is None  # a case number is not a deed number
+    assert verify_number("777", "case", keys) is None  # its page names no case
+    assert verify_number("451", "case", keys) is None  # only part of a number
+
+
+@pytest.mark.parametrize("name, found", [
+    ("عبد الله بن محمد الأحمد", True), ("عبدالله محمد الاحمد", True), ("عبدُالله بن محمد الأحمد", True),
+    ("عبد الله الأحمد", True), ("عبدالله محمد", True),  # shorter names: the father's name or بن skipped
+    ("محمد عبد الله الأحمد", False), ("الأحمد عبد الله", False),  # wrong order
+    ("سامي الأحمد", False), ("عبد الله الأحمد الثاني", False)])  # a word not in the document
+def test_name_found(arb_client, name, found):
+    body = post(deed_client(arb_client), name=name).json()
+    assert body["nameFound"] is found and body["namePages"] == ([1] if found else [])
+
+
+def test_blank_name_counts_as_not_sent(arb_client):
+    body = post(deed_client(arb_client), name="  ").json()
+    assert body["nameFound"] is None and body["namePages"] is None
+
+
+def test_name_and_numbers_are_never_logged(arb_client, caplog):
+    c = deed_client(arb_client, case="4512/1445", deed="430198765")
+    with caplog.at_level("INFO"):
+        assert post(c, name="عبد الله بن محمد الأحمد").json()["nameFound"] is True
+    text = " ".join(rec.getMessage() for rec in caplog.records)
+    assert "الأحمد" not in text and "4512" not in text and "430198765" not in text
+
+
+def test_a_name_gap_is_at_most_two_words():
+    from app.arbitrator.service import find_name
+
+    keys = {1: ["المحكم سامي بن خالد بن فهد الاحمد"], 2: ["سامي ذكر في المحضر ان القضيه احيلت الى الاحمد"]}
+    assert find_name("سامي الاحمد", keys) == [1]  # 2 words between (بن not counted); 6 on page 2
+    assert find_name("سامي فهد الاحمد", keys) == [1]
+    assert find_name("المحضر الاحمد", keys) == []  # 4 words between
