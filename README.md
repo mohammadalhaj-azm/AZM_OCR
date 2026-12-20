@@ -1066,9 +1066,10 @@ professional experience. One optional form field, `name`: a person's name to loo
    same statistics and retries.
 3. The service checks the reply itself. Every quote must be found on its page (`verified`). If the reply is
    `relevant` but no quote is verified, the result becomes `insufficient_information`.
-4. In the same call the LLM copies the document's number: its case number (رقم القضية) or deed number (رقم الصك).
-   The service keeps it as `documentNumber` only if it occurs as a whole number on a page that also names a case or a
-   deed (قضية، دعوى، صك، case, deed). Otherwise it is `null`. Digits are returned as Western digits.
+4. In the same call the LLM copies the document's own number, whatever it is called: رقم الدعوى، رقم القضية، رقم
+   المنازعة or رقم الصك. The service keeps it as `documentNumber` only if it occurs as a whole number on a page that
+   also names a claim, case, dispute or deed (دعوى، قضية، منازعة، نزاع، صك, or the English words). Otherwise it is
+   `null`. Digits are returned as Western digits.
 5. If `name` is sent, the service looks for it in the text itself, without the LLM. Its words must appear in order,
    with at most 2 other words between two of them (بن / ابن / بنت not counted), so a shorter name (عبد الله الأحمد) matches the full one (عبد الله
    بن محمد الأحمد). Arabic letter variants, tashkeel and case are ignored, and عبد الله = عبدالله. There is no fuzzy
@@ -1076,13 +1077,12 @@ professional experience. One optional form field, `name`: a person's name to loo
 
 ```json
 {"isRelevant": true, "status": "relevant", "reasonEn": "…", "reasonAr": "…",
- "documentNumber": "4512/1445", "nameFound": true, "namePages": [1],
+ "documentNumber": "4512/1445", "nameFound": true,
  "evidence": [{"page": 1, "quote": "محكم معتمد لدى مركز التحكيم التجاري", "verified": true}],
  "file": {...}, "timingsMs": {...}, "processing": {...}}
 ```
 
-`reasonEn` and `reasonAr` replace the former `reason`. `nameFound` and `namePages` are `null` when no `name` is
-sent.
+`reasonEn` and `reasonAr` replace the former `reason`. `nameFound` is `null` when no `name` is sent.
 
 `status` is one of `relevant`, `not_relevant` or `insufficient_information`. The last one covers no readable text,
 too little or unclear text, or evidence that could not be verified. `isRelevant` is `true` only for `relevant`.

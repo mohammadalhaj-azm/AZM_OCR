@@ -49,7 +49,7 @@ def test_relevant_with_verified_evidence(arb_client):
     assert body["reasonEn"] == "The document lists arbitration cases." and "reason" not in body
     assert body["reasonAr"] == "يذكر المستند قضايا تحكيم."
     assert body["documentNumber"] is None  # the model gave none
-    assert body["nameFound"] is None and body["namePages"] is None  # no name sent
+    assert body["nameFound"] is None and "namePages" not in body  # no name sent
     assert body["evidence"] == [{"page": 1, "quote": "محكم معتمد لدى مركز التحكيم التجاري", "verified": True}]
     assert body["processing"]["llm"] == "qwen3:8b" and body["processing"]["printed"]["used"] is True
     assert body["file"]["pages"] == 1 and "warnings" not in body
@@ -214,8 +214,17 @@ def test_a_number_needs_its_label_on_the_page():
     keys = {1: ["رقم القضيه: 4512/1445"], 2: ["فاتوره رقم 777"], 3: ["صك رقم 430198765"]}
     assert verify_number("4512/1445", keys) == "4512/1445"  # a case number
     assert verify_number("430198765", keys) == "430198765"  # a deed number
-    assert verify_number("777", keys) is None  # its page names no case or deed
+    assert verify_number("777", keys) is None  # its page names no claim, case, dispute or deed
     assert verify_number("451", keys) is None  # only part of a number
+
+
+@pytest.mark.parametrize("label", ["رقم الدعوى", "رقم الدعوة", "القضية رقم", "رقم المنازعة", "رقم النزاع", "رقم الصك",
+                                   "Case No.", "Claim No.", "Dispute No."])
+def test_any_kind_of_document_number(label):
+    from app.answer.guards import match_key
+    from app.arbitrator.service import verify_number
+
+    assert verify_number("٧٧٨٨/١٤٤٦", {1: [match_key(f"{label}: ٧٧٨٨/١٤٤٦")]}) == "7788/1446"
 
 
 @pytest.mark.parametrize("name, found", [
@@ -225,12 +234,12 @@ def test_a_number_needs_its_label_on_the_page():
     ("سامي الأحمد", False), ("عبد الله الأحمد الثاني", False)])  # a word not in the document
 def test_name_found(arb_client, name, found):
     body = post(deed_client(arb_client), name=name).json()
-    assert body["nameFound"] is found and body["namePages"] == ([1] if found else [])
+    assert body["nameFound"] is found
 
 
 def test_blank_name_counts_as_not_sent(arb_client):
     body = post(deed_client(arb_client), name="  ").json()
-    assert body["nameFound"] is None and body["namePages"] is None
+    assert body["nameFound"] is None
 
 
 def test_name_and_numbers_are_never_logged(arb_client, caplog):
