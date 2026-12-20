@@ -389,7 +389,22 @@ class ArbitratorEligibilityResult(_Out):
     status: Literal["relevant", "not_relevant", "insufficient_information"] = Field(
         description="insufficient_information: no or too little readable text, or the model's evidence could not be "
                     "found in the document; never a guess")
-    reason: str = Field(description="Why, in English (from the text LLM, or the service's own wording)")
+    reasonEn: str = Field(description="Why, in English (from the text LLM, or the service's own wording)")
+    reasonAr: str | None = Field(description="Why, in Arabic (from the text LLM, or the service's own wording); "
+                                             "null when the model gave none")
+    reason: str = Field(description="Same as reasonEn (kept for existing clients)")
+    caseNumber: str | None = Field(
+        description="رقم القضية, Western digits (e.g. 4512/1445): read by the text LLM and returned only when it "
+                    "occurs in the text of a page that names a case (قضية، دعوى، case); otherwise null")
+    deedNumber: str | None = Field(
+        description="رقم الصك, Western digits: read by the text LLM and returned only when it occurs in the text of a "
+                    "page that names a deed (صك، deed); otherwise null")
+    nameFound: bool | None = Field(
+        description="Whether the `name` sent is in the document text, checked by the service (not the model): its "
+                    "words in order, with up to 2 other words between two of them, بن / ابن / بنت not counted (so "
+                    "first + family name matches the full name), Arabic letter variants, tashkeel and case ignored; "
+                    "no fuzzy matching, so an OCR error in the name gives false. null when no name was sent")
+    namePages: list[int] | None = Field(description="The pages where the name was found; null when no name was sent")
     confidence: float | None = Field(
         description="0.05-0.95, computed by the service (not by the model): relevant starts at 0.6, +0.1 per "
                     "verified quote mentioning arbitration (at most +0.3); not_relevant starts at 0.7, -0.4 when its "

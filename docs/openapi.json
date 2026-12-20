@@ -850,7 +850,7 @@
           "experimental"
         ],
         "summary": "Experimental: does the document show previous arbitration cases, arbitration experience or relevant professional experience?",
-        "description": "Synchronous. The text is extracted like `/v1/printed/extract-and-answer` (Arabic pages by Nuqta, English pages by PaddleOCR, text layers as they are), then the text LLM decides from the document only: `relevant`, `not_relevant`, or `insufficient_information` when the text is missing, too short or unclear. Every `evidence` quote is checked against its page (`verified`); a `relevant` decision without one verified quote is returned as `insufficient_information`. At most `EXTRACT_MAX_PAGES` pages; shares `EXTRACT_MAX_CONCURRENT` with `/v1/extract`. The file is processed in memory only.",
+        "description": "Synchronous. The text is extracted like `/v1/printed/extract-and-answer` (Arabic pages by Nuqta, English pages by PaddleOCR, text layers as they are), then the text LLM decides from the document only: `relevant`, `not_relevant`, or `insufficient_information` when the text is missing, too short or unclear. Every `evidence` quote is checked against its page (`verified`); a `relevant` decision without one verified quote is returned as `insufficient_information`. At most `EXTRACT_MAX_PAGES` pages; shares `EXTRACT_MAX_CONCURRENT` with `/v1/extract`. The file is processed in memory only. `reasonEn` / `reasonAr`: the reason in English and Arabic. `caseNumber` (رقم القضية) and `deedNumber` (رقم الصك): read by the text LLM, returned only when found in the text on a page that names a case / deed, else null. `name` (optional): the service looks for it in the text itself (`nameFound`, `namePages`; null when no name is sent).",
         "operationId": "arbitrator_eligibility_v1_arbitrator_eligibility_post",
         "requestBody": {
           "content": {
@@ -1691,10 +1691,78 @@
             "title": "Status",
             "description": "insufficient_information: no or too little readable text, or the model's evidence could not be found in the document; never a guess"
           },
+          "reasonEn": {
+            "type": "string",
+            "title": "Reasonen",
+            "description": "Why, in English (from the text LLM, or the service's own wording)"
+          },
+          "reasonAr": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasonar",
+            "description": "Why, in Arabic (from the text LLM, or the service's own wording); null when the model gave none"
+          },
           "reason": {
             "type": "string",
             "title": "Reason",
-            "description": "Why, in English (from the text LLM, or the service's own wording)"
+            "description": "Same as reasonEn (kept for existing clients)"
+          },
+          "caseNumber": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Casenumber",
+            "description": "رقم القضية, Western digits (e.g. 4512/1445): read by the text LLM and returned only when it occurs in the text of a page that names a case (قضية، دعوى، case); otherwise null"
+          },
+          "deedNumber": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deednumber",
+            "description": "رقم الصك, Western digits: read by the text LLM and returned only when it occurs in the text of a page that names a deed (صك، deed); otherwise null"
+          },
+          "nameFound": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Namefound",
+            "description": "Whether the `name` sent is in the document text, checked by the service (not the model): its words in order, with up to 2 other words between two of them, بن / ابن / بنت not counted (so first + family name matches the full name), Arabic letter variants, tashkeel and case ignored; no fuzzy matching, so an OCR error in the name gives false. null when no name was sent"
+          },
+          "namePages": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Namepages",
+            "description": "The pages where the name was found; null when no name was sent"
           },
           "confidence": {
             "anyOf": [
@@ -1770,7 +1838,13 @@
         "required": [
           "isRelevant",
           "status",
+          "reasonEn",
+          "reasonAr",
           "reason",
+          "caseNumber",
+          "deedNumber",
+          "nameFound",
+          "namePages",
           "confidence",
           "confidenceLevel",
           "evidence",
@@ -1799,6 +1873,19 @@
             ],
             "title": "Profile",
             "description": "Processing profile: one of your client's (default: its first)"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name",
+            "description": "A person's name to look for in the document (Arabic or English). Optional"
           }
         },
         "type": "object",

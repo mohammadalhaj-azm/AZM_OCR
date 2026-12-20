@@ -39,8 +39,10 @@ router = APIRouter()
 
 
 def _facts(result: dict) -> dict:
-    """Metadata only: never text, quotes, reasons or file names."""
+    """Metadata only: never text, quotes, reasons, numbers, the caller's name or file names."""
     return {"pages": result["file"]["pages"], "status": result["status"], "confidence": result["confidence"],
+            "nameFound": result["nameFound"], "caseNumber": result["caseNumber"] is not None,
+            "deedNumber": result["deedNumber"] is not None,
             "evidence": len(result["evidence"]),
             "verified": sum(1 for e in result["evidence"] if e["verified"]), "warnings": result.get("warnings", []),
             "model": result["processing"].get("llm")}
@@ -56,10 +58,16 @@ def _facts(result: dict) -> dict:
                          "text is missing, too short or unclear. Every `evidence` quote is checked against its page "
                          "(`verified`); a `relevant` decision without one verified quote is returned as "
                          "`insufficient_information`. At most `EXTRACT_MAX_PAGES` pages; shares "
-                         "`EXTRACT_MAX_CONCURRENT` with `/v1/extract`. The file is processed in memory only.")
+                         "`EXTRACT_MAX_CONCURRENT` with `/v1/extract`. The file is processed in memory only. "
+                         "`reasonEn` / `reasonAr`: the reason in English and Arabic. `caseNumber` (رقم القضية) and "
+                         "`deedNumber` (رقم الصك): read by the text LLM, returned only when found in the text on a "
+                         "page that names a case / deed, else null. `name` (optional): the service looks for it in "
+                         "the text itself (`nameFound`, `namePages`; null when no name is sent).")
 async def arbitrator_eligibility(
         request: Request, file: UploadFile = File(...),
         profile: str | None = Form(None, description="Processing profile: one of your client's (default: its first)"),
+        name: str | None = Form(None, max_length=200, description="A person's name to look for in the document "
+                                                                  "(Arabic or English). Optional"),
         client: Client = Depends(require_permission("arbitrator.eligibility")),
         settings: Settings = Depends(app_settings),
         store: JobStore = Depends(app_store), clients: ClientRegistry = Depends(app_clients)):
@@ -76,7 +84,8 @@ async def arbitrator_eligibility(
         status, pages = "failed", 0
         try:
             result = await run_in_threadpool(assess, data, file.filename or "", state.services,
-                                             settings.extract_max_pages, None if prof.is_default else prof)
+                                             settings.extract_max_pages, None if prof.is_default else prof,
+                                             (name or "").strip() or None)
             status, pages = "done", result["file"]["pages"]
             facts = {"endpoint": "arbitrator-eligibility", **audit.file_facts(data, mime),
                      "ms": round((time.perf_counter() - t0) * 1000), **_facts(result)}

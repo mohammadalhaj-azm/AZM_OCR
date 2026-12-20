@@ -25,6 +25,10 @@ Changes that client systems can see. The API contract is `/v1`, and within it ch
   codes `cancelled` and `timeout` (the job took longer than the operator's time limit).
 
 ### Added (experimental)
+- **`POST /v1/arbitrator/eligibility`**: new fields `reasonEn` and `reasonAr` (the reason in English and Arabic;
+  `reason` stays, equal to `reasonEn`). New fields `caseNumber` (رقم القضية) and `deedNumber` (رقم الصك): read by the
+  text LLM and returned only when found in the document text, otherwise `null`. New optional form field `name`: the
+  service looks for it in the text and returns `nameFound` and `namePages` (`null` when no name is sent).
 - **`POST /v1/arbitrator/eligibility`**: arbitration case documents themselves (appointment letters, awards, court
   rulings appointing an arbitrator, tribunal minutes) now count as `relevant`, also with anonymised names; before, the
   model treated them as "not a CV". New fields `confidence` (0.05-0.95, computed by the service from the verified
