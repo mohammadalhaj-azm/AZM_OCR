@@ -9,8 +9,12 @@
 4. A confidence computed by the service from that check (`_confidence`), never reported by the model itself.
 5. The document number (رقم الدعوى، رقم القضية، رقم المنازعة، رقم الصك) the model copied is kept only when found in
    the text, on a page that names a claim, case, dispute or deed (`verify_number`); otherwise null.
-6. The caller's `name`, if given, is looked for in the text by the service itself (`find_name`), never by the model:
-   its words in order, up to NAME_GAP other words between two of them.
+6. The caller's `name` is looked for in the text by the service itself (`find_name`), never by the model: first and
+   family name in order, middle names optional both ways (`nameFound`).
+7. The model also says which role that person has; an arbitrator or tribunal member is accepted only when its quote is
+   on its page, contains the name (`find_name`) and an arbitration word (`isArbitrator`). `isRelevant` needs both:
+   a relevant document AND the person as an arbitrator or tribunal member in it. Otherwise the result is
+   `not_relevant`, with the service's own reasons and no confidence.
 
 Holds document text: never log it.
 """
@@ -31,6 +35,11 @@ NO_TEXT = "No text could be read from the document, so it cannot be assessed."
 NO_TEXT_AR = "تعذّرت قراءة أي نص من المستند، لذلك لا يمكن تقييمه."
 UNVERIFIED = ("The text model judged the document relevant, but none of the evidence it quoted was found in the "
               "document, so the decision is not used.")
+NAME_NOT_FOUND = "The document is relevant to arbitration, but the name sent was not found in it."
+NAME_NOT_FOUND_AR = "المستند ذو صلة بالتحكيم، لكن الاسم المُرسَل لم يُعثر عليه فيه."
+NOT_ARBITRATOR = ("The document is relevant to arbitration, but it does not show the named person as an arbitrator or "
+                  "a member of the arbitral tribunal.")
+NOT_ARBITRATOR_AR = "المستند ذو صلة بالتحكيم، لكنه لا يُظهر الشخص المذكور محكّمًا أو عضوًا في هيئة التحكيم."
 UNVERIFIED_AR = ("رأى النموذج النصي أن المستند ذو صلة، لكن لم يُعثر في المستند على أيٍّ من الاقتباسات التي استشهد بها، "
                  "لذلك لم يُعتمد القرار.")
 
@@ -91,8 +100,13 @@ def _parse(d: dict) -> dict:
     decision = d["decision"]
     if decision not in prompts.DECISIONS:
         raise ValueError("decision")
+    role = d["personRole"]
+    if role not in prompts.ROLES:
+        raise ValueError("personRole")
     evidence = [{"page": int(e["page"]), "quote": str(e["quote"]).strip()} for e in d.get("evidence") or []]
     return {"decision": decision, "reasonEn": str(d.get("reasonEn") or "").strip(),
+            "personRole": role, "personQuote": str(d.get("personQuote") or "").strip(),
+            "personPage": int(d.get("personPage") or 0),
             "reasonAr": str(d.get("reasonAr") or "").strip(),
             "documentNumber": str(d.get("documentNumber") or "").strip(),
             "evidence": [e for e in evidence if e["quote"]][:prompts.MAX_EVIDENCE]}
@@ -125,31 +139,81 @@ def verify_number(value: str, keys: dict[int, list[str]]) -> str | None:
     return None
 
 
-_FILLER = frozenset({"بن", "ابن", "بنت"})  # skipped in the name sent
-NAME_GAP = 2  # words the document may have between two words of the name sent (father's, grandfather's name);
-# بن / ابن / بنت are not counted
+_FILLER = frozenset({"بن", "ابن", "بنت"})  # never needed to match
+# Title words written without a dot at the start of the name sent (after match_key: أ -> ا, ة -> ه). Any short
+# abbreviation ending in "." or "/" (م. د/ ا.د. Dr. Capt. ...) is a title too, without being listed (_ABBREV).
+_TITLES = frozenset({
+    "المهندس", "مهندس", "المهندسه", "مهندسه", "الدكتور", "دكتور", "الدكتوره", "دكتوره", "الاستاذ", "استاذ", "الاستاذه",
+    "استاذه", "البروفيسور", "بروفيسور", "المحامي", "محامي", "المحاميه", "محاميه", "الشيخ", "شيخ", "السيد", "سيد",
+    "السيده", "سيده", "القاضي", "قاضي", "المستشار", "مستشار", "المستشاره", "معالي", "سعاده", "فضيله", "سمو", "صاحب",
+    "اللواء", "لواء", "العميد", "عميد", "العقيد", "عقيد", "المقدم", "الرائد", "النقيب", "الفريق", "المحكم", "محكم",
+    "dr", "doctor", "eng", "engineer", "prof", "professor", "mr", "mrs", "ms", "miss", "sir", "sheikh", "shaikh",
+    "judge", "counsellor", "counselor", "adv", "advocate", "capt", "captain", "col", "gen", "arbitrator"})
+_ABBREV = re.compile(r"^(?:\w{1,4}[./])+")  # م.  د/  ا.د.  dr.  capt.  (also glued: dr.ahmed)
+NAME_GAP = 2  # words the document may have between two matched words of the name (بن / ابن / بنت not counted)
 _JOIN = re.compile(r"(?:^|(?<=\s))(عبد|ابو)\s+")  # عبد الله = عبدالله, ابو بكر = ابوبكر
 
 
-def _name_pattern(name: str) -> re.Pattern | None:
-    key = _JOIN.sub(r"\1", guards.match_key(name))
-    parts = [w for w in re.findall(r"\w+", key) if w not in _FILLER]
-    if not parts:
-        return None
+def _words(text: str) -> list[str]:
+    return [w for w in re.findall(r"\w+", text) if w not in _FILLER]
+
+
+def name_parts(name: str) -> list[str]:
+    """The words of a name in their comparison form, without بن / ابن / بنت and without leading titles: any short
+    abbreviation ending in "." or "/", a single letter, or a title word (_TITLES). Only leading words are dropped, so
+    a family name such as آل الشيخ stays. A name made of titles only keeps all its words."""
+    tokens = _JOIN.sub(r"\1", guards.match_key(name)).split()
+    while tokens:
+        head = tokens[0]
+        if m := _ABBREV.match(head):
+            rest = head[m.end():]
+            tokens = ([rest] if rest else []) + tokens[1:]
+        elif head in _TITLES or len(_words(head)) == 1 and len(_words(head)[0]) == 1 or not _words(head):
+            tokens.pop(0)
+        else:
+            break
+    return _words(" ".join(tokens)) or _words(guards.match_key(name))
+
+
+def _name_pattern(parts: list[str]) -> re.Pattern:
+    """First word ... last word in order, any middle word optional, at most NAME_GAP other words between two matched
+    ones."""
     filler = r"(?:(?:بن|ابن|بنت)\W+)?"
     gap = rf"\W+{filler}(?:\w+\W+{filler}){{0,{NAME_GAP}}}"
-    return re.compile(r"(?<!\w)" + gap.join(re.escape(w) for w in parts) + r"(?!\w)")
+    if len(parts) == 1:
+        return re.compile(rf"(?<!\w){re.escape(parts[0])}(?!\w)")
+    first, *middle, last = [re.escape(w) for w in parts]
+    forward = first + "".join(f"(?:{gap}{m})?" for m in middle) + gap + last
+    return re.compile(rf"(?<!\w){forward}(?!\w)")
+
+
+def _shows(pattern: re.Pattern, parts: list[str], text: str) -> bool:
+    """A match whose first word is really a first name: not right after بن / ابن / بنت, nor right after another word
+    of the name sent (in عبد الله بن محمد الاحمد and in Omar Khalid Haddad, محمد / Khalid is the father's name)."""
+    not_before = _FILLER | set(parts[1:])
+    pos = 0
+    while m := pattern.search(text, pos):
+        before = re.findall(r"\w+", text[max(0, m.start() - 50):m.start()])
+        if not before or before[-1] not in not_before:
+            return True
+        pos = m.start() + 1
+    return False
 
 
 def find_name(name: str, keys: dict[int, list[str]]) -> list[int]:
-    """The pages whose text contains the name: its words in order, with at most NAME_GAP other words between two of
-    them, بن / ابن / بنت not counted (so a shorter name such as first + family name matches the full one). Arabic
-    letter variants, tashkeel, case and spacing ignored, عبد الله = عبدالله. No fuzzy matching: an OCR error in the
-    name makes it not found."""
-    pattern = _name_pattern(name)
-    if pattern is None:
+    """The pages whose text shows the name. Its first and last word (first and family name) must be there, in order;
+    the middle words (father's, grandfather's name) may be missing from the document, or the document may have up to
+    NAME_GAP other words between two of the name's words, so the full name and a shorter one match each other both
+    ways. The first name must not follow بن / ابن / بنت or another word of the name sent (there it is a father's
+    name). Leading titles of the name sent (`name_parts`), بن / ابن / بنت, Arabic letter variants and presentation
+    forms, tashkeel, case and spacing are ignored; عبد الله = عبدالله. Titles in the document need no handling: the
+    name is looked for anywhere in the text. No fuzzy matching: an OCR error in the first or family name makes it not
+    found. Nothing here depends on particular names."""
+    parts = name_parts(name)
+    if not parts:
         return []
-    return [page for page, texts in keys.items() if any(pattern.search(_JOIN.sub(r"\1", t)) for t in texts)]
+    pattern = _name_pattern(parts)
+    return [page for page, texts in keys.items() if any(_shows(pattern, parts, _JOIN.sub(r"\1", t)) for t in texts)]
 
 
 def _verify(evidence: list[dict], pages: list[dict]) -> list[dict]:
@@ -157,9 +221,21 @@ def _verify(evidence: list[dict], pages: list[dict]) -> list[dict]:
     return [{**e, "verified": e["page"] in texts and guards.located(e["quote"], *texts[e["page"]])} for e in evidence]
 
 
-def decide(pages: list[dict], svc: Services, settings) -> tuple[dict, str | None, list[str], int]:
-    """({isRelevant, status, reasonEn, reasonAr, documentNumber, evidence}, the text model if it was asked, warnings,
-    LLM ms).
+def person_is_arbitrator(got: dict, name: str, pages: list[dict]) -> bool:
+    """The model's arbitrator / tribunal_member role for the named person, checked here: its quote must be on its
+    page, show the name (`find_name`) and an arbitration word (`mentions_arbitration`)."""
+    quote, page = got["personQuote"], got["personPage"]
+    if got["personRole"] not in prompts.ARBITRATOR_ROLES or not quote or not mentions_arbitration(quote):
+        return False
+    texts = [p for p in pages if p["page"] == page]
+    if not texts or not _verify([{"page": page, "quote": quote}], texts)[0]["verified"]:
+        return False
+    return bool(find_name(name, {page: [guards.match_key(quote)]}))
+
+
+def decide(pages: list[dict], svc: Services, settings, name: str) -> tuple[dict, str | None, list[str], int, bool]:
+    """({isRelevant, status, reasonEn, reasonAr, documentNumber, nameFound, isArbitrator, evidence}, the text model if
+    it was asked, warnings, LLM ms, whether the person check turned a relevant document into not_relevant).
     Raises LlmError when the text model is disabled, unreachable or its reply is unusable."""
     warnings: list[str] = []
     given, truncated = _context(pages, settings.answer_context_chars)
@@ -167,12 +243,13 @@ def decide(pages: list[dict], svc: Services, settings) -> tuple[dict, str | None
         warnings.append("context_truncated")
     if not given:
         return {"isRelevant": False, "status": "insufficient_information", "reasonEn": NO_TEXT,
-                "reasonAr": NO_TEXT_AR, "documentNumber": None, "evidence": []}, None, warnings, 0
+                "reasonAr": NO_TEXT_AR, "documentNumber": None, "nameFound": False, "isArbitrator": None,
+                "evidence": []}, None, warnings, 0, False
     alm = AnswerLlm(svc.llm, settings)
     if not alm.text_available():
         raise LlmError("the text model is disabled (LLM_ENABLED=false)")
     t0 = time.perf_counter()
-    got = svc.llm.chat_json(alm.text_model, prompts.RELEVANCE_PROMPT, prompts.relevance_input(given, truncated),
+    got = svc.llm.chat_json(alm.text_model, prompts.RELEVANCE_PROMPT, prompts.relevance_input(given, truncated, name),
                             prompts.RELEVANCE_SCHEMA, "arbitrator_relevance", settings.answer_timeout_s,
                             settings.answer_max_tokens, _parse)
     ms = round((time.perf_counter() - t0) * 1000)
@@ -180,14 +257,20 @@ def decide(pages: list[dict], svc: Services, settings) -> tuple[dict, str | None
     status, reason, reason_ar = got["decision"], got["reasonEn"], got["reasonAr"]
     if status == "relevant" and not any(e["verified"] for e in evidence):
         status, reason, reason_ar = "insufficient_information", UNVERIFIED, UNVERIFIED_AR
+    name_found = bool(find_name(name, _page_keys(pages)))
+    is_arbitrator = name_found and person_is_arbitrator(got, name, pages)
+    person_failed = status == "relevant" and not is_arbitrator
+    if person_failed:  # the business rule: the document AND the person
+        status = "not_relevant"
+        reason, reason_ar = (NOT_ARBITRATOR, NOT_ARBITRATOR_AR) if name_found else (NAME_NOT_FOUND, NAME_NOT_FOUND_AR)
     return {"isRelevant": status == "relevant", "status": status, "reasonEn": reason, "reasonAr": reason_ar or None,
-            "documentNumber": verify_number(got["documentNumber"], _page_keys(pages)), "evidence": evidence}, \
-        alm.text_model, warnings, ms
+            "documentNumber": verify_number(got["documentNumber"], _page_keys(pages)), "nameFound": name_found,
+            "isArbitrator": is_arbitrator, "evidence": evidence}, alm.text_model, warnings, ms, person_failed
 
 
-def assess(data: bytes, filename: str, svc: Services, max_pages: int | None = None,
-           profile: Profile | dict | None = None, name: str | None = None) -> dict:
-    """The endpoint's result. `name`: look for it in the text (nameFound; null when not given).
+def assess(data: bytes, filename: str, svc: Services, name: str, max_pages: int | None = None,
+           profile: Profile | dict | None = None) -> dict:
+    """The endpoint's result for the document and the named person (`decide`).
     Raises FileRejected for unusable uploads, PrintedUnavailable when
     PRINTED_AR_FALLBACK=fail and an Arabic page could not be read by Nuqta, LlmError when the text model fails."""
     t0 = time.perf_counter()
@@ -197,11 +280,12 @@ def assess(data: bytes, filename: str, svc: Services, max_pages: int | None = No
         limit = max_pages if prof.max_pages is None else min(max_pages, prof.max_pages)
         settings = settings.model_copy(update={"max_pages": limit})
     ex, routed = extract_printed(data, svc, settings, PrintedOptions(lang="auto", correct=False, cross_check=False))
-    verdict, model, warnings, llm_ms = decide(routed.pages, svc, settings)
+    verdict, model, warnings, llm_ms, person_failed = decide(routed.pages, svc, settings, name)
     if any("printed_ar_unavailable" in p["warnings"] for p in routed.pages):
         warnings.append("printed_ar_unavailable")  # Arabic pages read by PaddleOCR only: less reliable text
-    verdict["confidence"], verdict["confidenceLevel"] = confidence(verdict["status"], verdict["evidence"], warnings)
-    verdict["nameFound"] = bool(find_name(name, _page_keys(routed.pages))) if name else None
+    # no confidence when the person check overrode the model's relevant: the formula rates the model's decision
+    verdict["confidence"], verdict["confidenceLevel"] = (None, None) if person_failed else \
+        confidence(verdict["status"], verdict["evidence"], warnings)
     processing = provenance(Extracted(filename, ex, False, t0, False, prof, settings, routed), None, None)
     if model:
         processing["llm"] = model

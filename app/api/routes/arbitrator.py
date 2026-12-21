@@ -41,7 +41,8 @@ router = APIRouter()
 def _facts(result: dict) -> dict:
     """Metadata only: never text, quotes, reasons, numbers, the caller's name or file names."""
     return {"pages": result["file"]["pages"], "status": result["status"], "confidence": result["confidence"],
-            "nameFound": result["nameFound"], "documentNumber": result["documentNumber"] is not None,
+            "nameFound": result["nameFound"], "isArbitrator": result["isArbitrator"],
+            "documentNumber": result["documentNumber"] is not None,
             "evidence": len(result["evidence"]),
             "verified": sum(1 for e in result["evidence"] if e["verified"]), "warnings": result.get("warnings", []),
             "model": result["processing"].get("llm")}
@@ -61,19 +62,26 @@ def _facts(result: dict) -> dict:
                          "`reasonEn` / `reasonAr`: the reason in English and Arabic. `documentNumber`: the "
                          "document's own number (رقم الدعوى، رقم القضية، رقم المنازعة or رقم الصك), read by the text "
                          "LLM and returned only when found in the text on a page that names a claim, case, dispute or "
-                         "deed, else null. `name` (optional): the service looks for it in the text itself "
-                         "(`nameFound`; null when no name is sent).")
+                         "deed, else null. `name` (required): the person to check. `nameFound`: the service finds the "
+                         "name in the text itself. `isArbitrator`: the person is an arbitrator or a member of the "
+                         "arbitral tribunal in the document (the LLM's role, accepted only when its quote is on its "
+                         "page with the name and an arbitration word). `isRelevant` is true only when the document is "
+                         "relevant AND `isArbitrator` is true; otherwise `status` is `not_relevant`.")
 async def arbitrator_eligibility(
         request: Request, file: UploadFile = File(...),
         profile: str | None = Form(None, description="Processing profile: one of your client's (default: its first)"),
-        name: str | None = Form(None, max_length=200, description="A person's name to look for in the document "
-                                                                  "(Arabic or English). Optional"),
+        name: str = Form(..., max_length=200, description="The person to check (Arabic or English): must be an "
+                                                          "arbitrator or a member of the arbitral tribunal in the "
+                                                          "document. Required"),
         client: Client = Depends(require_permission("arbitrator.eligibility")),
         settings: Settings = Depends(app_settings),
         store: JobStore = Depends(app_store), clients: ClientRegistry = Depends(app_clients)):
     state = request.app.state
     if not (settings.printed_ar_enabled and settings.llm_enabled):
         raise ApiError(503, "arbitrator_unavailable", "arbitrator eligibility is disabled on this server")
+    name = " ".join(name.split())
+    if not name:
+        raise ApiError(422, "invalid_request", "name must not be blank")
     prof = use_profile(clients, client, profile)
     if not prof.return_text:  # the reason and evidence quote the document
         raise ApiError(403, "forbidden", f"profile {prof.name} returns no text")
@@ -83,9 +91,8 @@ async def arbitrator_eligibility(
         t0 = time.perf_counter()
         status, pages = "failed", 0
         try:
-            result = await run_in_threadpool(assess, data, file.filename or "", state.services,
-                                             settings.extract_max_pages, None if prof.is_default else prof,
-                                             (name or "").strip() or None)
+            result = await run_in_threadpool(assess, data, file.filename or "", state.services, name,
+                                             settings.extract_max_pages, None if prof.is_default else prof)
             status, pages = "done", result["file"]["pages"]
             facts = {"endpoint": "arbitrator-eligibility", **audit.file_facts(data, mime),
                      "ms": round((time.perf_counter() - t0) * 1000), **_facts(result)}
