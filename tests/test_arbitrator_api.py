@@ -376,7 +376,6 @@ def test_a_name_not_in_the_document_is_not_relevant(arb_client):
 
 
 @pytest.mark.parametrize("quote, why", [
-    ("المحكم الفرد: د. خالد سعد العتيبي", "another person's role"),
     ("وكيل المدعي: المحامي فهد ناصر القحطاني", "no arbitration word"),
     ("المحكم الفرد: المحامي فهد ناصر القحطاني", "not in the document"),
     ("", "no quote")])
@@ -396,3 +395,82 @@ def test_the_person_check_never_makes_a_document_relevant(arb_client):
     body = post(c, name="خالد العتيبي").json()
     assert body["isArbitrator"] is True and body["status"] == "not_relevant" and body["isRelevant"] is False
     assert body["confidence"] is not None  # the model's own not_relevant: its confidence as before
+
+
+
+# --- A tribunal listed under a heading (reported sample: قرار تحكيم نهائي, the names under غرفة التحكيم) ------------
+TRIBUNAL = ("هيئة التحكيم (أ)\nتحكيم في المنازعة رقم (٢٠٢٤/٠٣٨)\nشركة نماء الخليج (المحتكم)\nضد\n"
+            "مؤسسة سواعد التشييد (المحتكم ضده)\nقرار تحكيم نهائي\n١٢ مارس ٢٠٢٤\nغرفة التحكيم\n"
+            "أ. سامي إبراهيم (رئيساً)\nد. هاني عبدالعزيز (عضواً)\nأ. ماجد سعود (عضواً)\n(توقيع) (توقيع)")
+
+
+def tribunal_client(arb_client, quote):
+    server = FakeLlmServer(arbitrator_relevance=reply(evidence=[{"page": 1, "quote": "قرار تحكيم نهائي"}],
+                                                      role="tribunal_member", quote=quote, number="٢٠٢٤/٠٣٨"))
+    lines = [(line, 0.9) for line in TRIBUNAL.split("\n")]
+    return arb_client(engine=FakeEngine(ocr(lines)), nuqta=StubNuqta(TRIBUNAL), server=server)[0]
+
+
+@pytest.mark.parametrize("name, quote", [
+    ("سامي إبراهيم", "أ. سامي إبراهيم (رئيساً)"),  # the chairman: no arbitration word in his own line
+    ("سامي إبراهيم", "أ. سامي إبراهيم"),  # the model quoted the name only: the role is on the same line
+    ("ماجد سعود", "أ. ماجد سعود (عضواً)")])  # a member
+def test_a_tribunal_listed_under_a_heading_is_relevant(arb_client, name, quote):
+    body = post(tribunal_client(arb_client, quote), name=name).json()
+    assert body["isRelevant"] is True and body["nameFound"] is True and body["isArbitrator"] is True
+    assert body["documentNumber"] == "2024/038"
+
+
+def test_a_party_on_a_tribunal_page_is_not_relevant(arb_client):
+    body = post(tribunal_client(arb_client, "شركة نماء الخليج (المحتكم)"), name="نماء الخليج").json()
+    assert body["isArbitrator"] is False and body["status"] == "not_relevant"  # no tribunal role in its line
+
+
+def test_a_role_word_far_from_any_arbitration_word_is_not_enough():
+    from app.arbitrator.service import person_is_arbitrator
+
+    text = "تحكيم\n" + "نص " * 200 + "\nرئيس مجلس الإدارة: سامي إبراهيم"
+    pages = [{"page": 1, "text": text, "readings": [{"text": text}], "warnings": []}]
+    got = {"personRole": "tribunal_member", "personQuote": "رئيس مجلس الإدارة: سامي إبراهيم", "personPage": 1}
+    assert person_is_arbitrator(got, pages) is False
+
+
+
+# --- The role stated without the name (reported sample: an appointment letter to its addressee) --------------------
+LETTER = ("خطاب تعيين محكم\nرقم القضية التحكيمية: 301/2025\nالسيد المهندس / محمد عبدالله محمد الأحمري المحترم\n"
+          "نفيدكم بأنه تم تعيينكم محكمًا منفردًا في النزاع القائم بين شركة الأفق التجريبية وشركة البناء التجريبية، "
+          "وذلك وفقًا لاتفاق التحكيم ونظام التحكيم السعودي.\nمدير القضايا: ريم سعد التجريبية")
+
+
+def letter_client(arb_client, **kw):
+    server = FakeLlmServer(arbitrator_relevance=reply(evidence=[{"page": 1, "quote": "خطاب تعيين محكم"}], **kw))
+    lines = [(line, 0.9) for line in LETTER.split("\n")]
+    return arb_client(engine=FakeEngine(ocr(lines)), nuqta=StubNuqta(LETTER), server=server)[0]
+
+
+def test_the_addressee_appointed_as_arbitrator_is_relevant(arb_client):
+    from app.arbitrator.prompts import RELEVANCE_PROMPT
+
+    # the name is in the address line, the role in the next sentence ("تعيينكم", you): no quote has both
+    c = letter_client(arb_client, quote="نفيدكم بأنه تم تعيينكم محكمًا منفردًا", number="301/2025")
+    body = post(c, name="محمد عبدالله محمد الأحمري").json()
+    assert body["isRelevant"] is True and body["nameFound"] is True and body["isArbitrator"] is True
+    assert body["documentNumber"] == "301/2025"
+    assert "تعيينكم محكماً" in RELEVANCE_PROMPT  # the model is told a letter's addressee can be the person
+
+
+def test_the_case_manager_in_the_same_letter_is_not_relevant(arb_client):
+    c = letter_client(arb_client, role="other", quote="مدير القضايا: ريم سعد التجريبية")
+    body = post(c, name="ريم سعد التجريبية").json()
+    assert body["nameFound"] is True and body["isArbitrator"] is False and body["isRelevant"] is False
+
+
+def test_a_name_line_without_the_role_is_not_enough(arb_client):
+    c = letter_client(arb_client, quote="السيد المهندس / محمد عبدالله محمد الأحمري المحترم")
+    assert post(c, name="محمد عبدالله محمد الأحمري").json()["isArbitrator"] is False  # no arbitration in the quote
+
+
+def test_a_name_not_in_the_text_is_never_an_arbitrator(arb_client):
+    c = letter_client(arb_client, quote="نفيدكم بأنه تم تعيينكم محكمًا منفردًا")
+    body = post(c, name="خالد سعد العتيبي").json()  # the model's quote is fine, but the name is not in the document
+    assert body["nameFound"] is False and body["isArbitrator"] is False and body["isRelevant"] is False
