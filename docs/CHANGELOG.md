@@ -28,8 +28,11 @@ Changes that client systems can see. The API contract is `/v1`, and within it ch
 - **`POST /v1/arbitrator/eligibility`** (breaking, experimental endpoint): `reason` is renamed `reasonEn`, and the
   new `reasonAr` holds the same reason in Arabic. New field `documentNumber`: the document's own number (رقم الدعوى،
   رقم القضية، رقم المنازعة or رقم الصك), read by the text LLM and returned only when found in the document text, otherwise
-  `null`. New optional form field `name`: the
-  service looks for it in the text and returns `nameFound` (`null` when no name is sent).
+  `null`. New **required** form field `name` (missing or blank: `422 invalid_request`): the person to check. The
+  service looks for it in the text (`nameFound`; first and family name must match, middle names may be missing on
+  either side, leading titles are ignored), and checks that the document shows that person as an arbitrator or a
+  member of the arbitral tribunal (`isArbitrator`). `isRelevant` is now `true` only when the document is relevant
+  **and** `isArbitrator` is true; otherwise `status` is `not_relevant` with the reason, and `confidence` is `null`.
 - **`POST /v1/arbitrator/eligibility`**: arbitration case documents themselves (appointment letters, awards, court
   rulings appointing an arbitrator, tribunal minutes) now count as `relevant`, also with anonymised names; before, the
   model treated them as "not a CV". New fields `confidence` (0.05-0.95, computed by the service from the verified

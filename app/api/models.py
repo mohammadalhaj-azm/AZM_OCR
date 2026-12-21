@@ -380,15 +380,20 @@ class Evidence(_Out):
 
 class ArbitratorEligibilityResult(_Out):
     """Whether the document shows previous arbitration cases, arbitration experience or relevant professional
-    experience. Decided by the text LLM from the document text only, then checked by the service: `relevant` needs at
-    least one evidence quote that is found in the document, otherwise the result is `insufficient_information`."""
+    experience, AND shows the named person as an arbitrator or a member of the arbitral tribunal. Decided by the text
+    LLM from the document text only, then checked by the service: `relevant` needs at least one evidence quote that is
+    found in the document, otherwise the result is `insufficient_information`; and it needs `isArbitrator`, otherwise
+    the result is `not_relevant`."""
 
     _omit_if_none = frozenset({"warnings"})
 
-    isRelevant: bool = Field(description="true only when status is relevant")
+    isRelevant: bool = Field(description="true only when status is relevant: the document is relevant AND "
+                                         "isArbitrator is true")
     status: Literal["relevant", "not_relevant", "insufficient_information"] = Field(
-        description="insufficient_information: no or too little readable text, or the model's evidence could not be "
-                    "found in the document; never a guess")
+        description="not_relevant also when the document is relevant but the named person is not found or not shown "
+                    "as an arbitrator or tribunal member (the reasons say which); insufficient_information: no or "
+                    "too little readable text, or the model's evidence could not be found in the document; never a "
+                    "guess")
     reasonEn: str = Field(description="Why, in English (from the text LLM, or the service's own wording)")
     reasonAr: str | None = Field(description="Why, in Arabic (from the text LLM, or the service's own wording); "
                                              "null when the model gave none")
@@ -397,18 +402,30 @@ class ArbitratorEligibilityResult(_Out):
                     "الصك (claim, case, dispute or deed number). Western digits (e.g. 4512/1445). Read by the text "
                     "LLM and returned only when it occurs in the text of a page that names a claim, case, dispute or "
                     "deed (دعوى، قضية، منازعة، نزاع، صك, or the English words); otherwise null")
-    nameFound: bool | None = Field(
-        description="Whether the `name` sent is in the document text, checked by the service (not the model): its "
-                    "words in order, with up to 2 other words between two of them, بن / ابن / بنت not counted (so "
-                    "first + family name matches the full name), Arabic letter variants, tashkeel and case ignored; "
-                    "no fuzzy matching, so an OCR error in the name gives false. null when no name was sent")
+    nameFound: bool = Field(
+        description="Whether the `name` sent is in the document text, checked by the service (not the model). Its "
+                    "first and family name must be there in order; the middle names may be missing from the "
+                    "document, or the document may have up to 2 other words between two of them, so the full name "
+                    "and a shorter one match both ways (محمد عبدالله محمد الأحمري = م. محمد الأحمري). The first name "
+                    "must not follow بن or another word of the name sent (there it is a father's name). Leading "
+                    "titles of the name sent (any short abbreviation ending in . or /, such as م. د/ أ.د. Dr., or a "
+                    "title word such as الدكتور، المهندس، Eng), بن / ابن / بنت, Arabic letter variants and "
+                    "presentation forms, tashkeel and case are ignored. No fuzzy matching, so an OCR error in the "
+                    "first or family name gives false")
+    isArbitrator: bool | None = Field(
+        description="The named person is an arbitrator (sole, party- or court-appointed, or by their own CV) or the "
+                    "chairman or a member of the arbitral tribunal in the document. The role is read by the text LLM "
+                    "and accepted only when its quote is found on its page and contains the name (nameFound rules) "
+                    "and an arbitration word (تحكيم، محكم، arbitrat...); a secretary, party, lawyer, expert or judge "
+                    "is not. false when the name is not found; null when there was no text to read")
     confidence: float | None = Field(
         description="0.05-0.95, computed by the service (not by the model): relevant starts at 0.6, +0.1 per "
                     "verified quote mentioning arbitration (at most +0.3); not_relevant starts at 0.7, -0.4 when its "
                     "own verified quotes mention arbitration; -0.2 printed_ar_unavailable, -0.1 context_truncated, "
-                    "-0.1 when a quote is not verified. null for insufficient_information")
+                    "-0.1 when a quote is not verified. null for insufficient_information, and when a relevant "
+                    "document became not_relevant because of the person check")
     confidenceLevel: Literal["high", "medium", "low"] | None = Field(
-        description="high: confidence >= 0.8, medium: >= 0.5, low: below; null for insufficient_information")
+        description="high: confidence >= 0.8, medium: >= 0.5, low: below; null when confidence is null")
     evidence: list[Evidence]
     file: FileInfo
     warnings: list[Literal["context_truncated", "printed_ar_unavailable", "evidence_conflict"]] | None = Field(

@@ -1056,8 +1056,9 @@ Judge it on your own hand-checked documents.
 ## Arbitrator eligibility (experimental)
 
 `POST /v1/arbitrator/eligibility` (synchronous, `extract` scope) takes one document, usually an arbitrator's CV or
-record of previous cases, and says whether it shows previous arbitration cases, arbitration experience, or relevant
-professional experience. One optional form field, `name`: a person's name to look for in the document.
+record of previous cases, and the required form field `name`: the person to check. It says whether the document
+shows previous arbitration cases, arbitration experience, or relevant professional experience, **and** shows that
+person as an arbitrator or a member of the arbitral tribunal. `isRelevant` is `true` only when both hold.
 
 1. The text is extracted as in printed extract-and-answer: text layers as they are, Arabic pages by Nuqta, English
    pages by PaddleOCR. There is no cross-check and no LLM correction.
@@ -1070,22 +1071,42 @@ professional experience. One optional form field, `name`: a person's name to loo
    المنازعة or رقم الصك. The service keeps it as `documentNumber` only if it occurs as a whole number on a page that
    also names a claim, case, dispute or deed (دعوى، قضية، منازعة، نزاع، صك, or the English words). Otherwise it is
    `null`. Digits are returned as Western digits.
-5. If `name` is sent, the service looks for it in the text itself, without the LLM. Its words must appear in order,
-   with at most 2 other words between two of them (بن / ابن / بنت not counted), so a shorter name (عبد الله الأحمد) matches the full one (عبد الله
-   بن محمد الأحمد). Arabic letter variants, tashkeel and case are ignored, and عبد الله = عبدالله. There is no fuzzy
-   matching, so an OCR error in the name gives `false`.
+5. The service looks for `name` in the text itself, without the LLM (`nameFound`):
+   - the first and family name must appear in order. The first name must not come right after بن / ابن / بنت or
+     after another word of the name sent: there it is a father's name (`Omar Khalid Haddad` does not show
+     `Khalid Omar Haddad`);
+   - the middle names may be missing from the document, or the document may have up to 2 other words between two of
+     them (بن / ابن / بنت not counted). So the full name and a shorter one match both ways: `محمد عبدالله محمد
+     الأحمري` is found in `م. محمد الأحمري`, and `عبد الله الأحمد` in `عبد الله بن محمد الأحمد`;
+   - leading titles of the name sent are dropped: any short abbreviation ending in `.` or `/` (م. د/ أ.د. ل. Dr.
+     Capt. ...), whether listed or not, and title words without a dot (الدكتور، المهندس، المستشار، معالي، Eng, Prof
+     ...). Only leading words are dropped, so a family name such as آل الشيخ stays. Titles in the document need no
+     handling, since the name is looked for anywhere in the text;
+   - Arabic letter variants and presentation forms (ﻣﺤﻤﺪ), tashkeel and case are ignored, and عبد الله = عبدالله;
+   - there is no fuzzy matching, so an OCR error in the first or family name gives `false`.
+6. In the same call the LLM says which role that person has, with a quote: `arbitrator` (sole, party- or
+   court-appointed, or by their own CV), `tribunal_member` (chairman or member of هيئة التحكيم), `other` (party,
+   lawyer, expert, judge, the tribunal's secretary, ...) or `not_found`. The service accepts an arbitrator or tribunal
+   member only when the quote is found on its page, contains the name (rules above) and an arbitration word (تحكيم،
+   محكم، arbitrat...). That is `isArbitrator`.
+7. If the document is relevant but `isArbitrator` is not `true`, the result is `not_relevant`, with the service's
+   own `reasonEn` / `reasonAr` (name not found, or not shown as an arbitrator or tribunal member) and a `null`
+   confidence. The person check never makes a document relevant.
 
 ```json
 {"isRelevant": true, "status": "relevant", "reasonEn": "…", "reasonAr": "…",
- "documentNumber": "4512/1445", "nameFound": true,
+ "documentNumber": "4512/1445", "nameFound": true, "isArbitrator": true,
  "evidence": [{"page": 1, "quote": "محكم معتمد لدى مركز التحكيم التجاري", "verified": true}],
  "file": {...}, "timingsMs": {...}, "processing": {...}}
 ```
 
-`reasonEn` and `reasonAr` replace the former `reason`. `nameFound` is `null` when no `name` is sent.
+`reasonEn` and `reasonAr` replace the former `reason`. `isArbitrator` is `null` only when the document has no text
+to read. A missing or blank `name` is `422 invalid_request`.
 
 `status` is one of `relevant`, `not_relevant` or `insufficient_information`. The last one covers no readable text,
 too little or unclear text, or evidence that could not be verified. `isRelevant` is `true` only for `relevant`.
+`confidence` rates the model's own decision; it is `null` for `insufficient_information` and when the person check
+turned a relevant document into `not_relevant`.
 
 `warnings` can contain:
 - `context_truncated`: only the first `ANSWER_CONTEXT_CHARS` characters were assessed.
