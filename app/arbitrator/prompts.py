@@ -4,8 +4,8 @@ One call: does the document (an arbitrator's CV or record of cases, or a documen
 appointment letter, award, court ruling appointing an arbitrator, tribunal minutes, ...) show arbitration cases,
 arbitration experience or relevant professional experience? And which role does the named person have in it: an
 arbitrator or a member of the arbitral tribunal? The reply is checked in code (app/arbitrator/service.py): every
-evidence quote must be found on its page, the person's quote must be found on its page with the name and an
-arbitration word in it, and the document number must be found in the text.
+evidence quote must be found on its page, the person's name must be found in the text, the person's role quote must
+be found on its page and be about arbitration, and the document number must be found in the text.
 """
 
 DECISIONS = ("relevant", "not_relevant", "insufficient_information")
@@ -54,8 +54,11 @@ from one page, with that page number. For relevant, give at least one quote show
 experience. For insufficient_information, give no evidence unless a quote shows why the text is insufficient.
 - You also get the name of ONE person (after the document). personRole is the role THIS person has in the document:
   - arbitrator: a sole arbitrator (محكم فرد), an arbitrator appointed by a party or a court (محكم عن الطرف الأول), or, \
-in the person's own CV or profile, a statement that the person acts or is accredited as an arbitrator (محكم معتمد);
-  - tribunal_member: the chairman or a member of the arbitral tribunal (رئيس هيئة التحكيم، عضو هيئة التحكيم);
+the addressee of a letter that appoints them as arbitrator (خطاب تعيين محكم: "تم تعيينكم محكماً"), or, in the \
+person's own CV or profile, a statement that the person acts or is accredited as an arbitrator (محكم معتمد);
+  - tribunal_member: the chairman or a member of the arbitral tribunal (رئيس هيئة التحكيم، عضو هيئة التحكيم), \
+including a name listed under a tribunal heading (هيئة التحكيم، غرفة التحكيم، Arbitral Tribunal) with (رئيساً) or \
+(عضواً), (Chairman) or (Member), and a name signing the award as the tribunal;
   - other: the person is in the document with another role only: a party, lawyer, representative, expert, \
 witness, judge, the tribunal's secretary (أمين سر هيئة التحكيم), an employee, or the CV of a person who is not an \
 arbitrator;
@@ -63,9 +66,13 @@ arbitrator;
   The document may write the name shorter or longer than given (with or without the father's or grandfather's name, \
 with titles such as د. or م.), and in other letter forms. It is the same person only when the first and family names \
 match. A different person with a similar name is not this person.
-- personQuote: for arbitrator or tribunal_member, ONE quote copied EXACTLY from one page that shows the person's name \
-together with the role (e.g. "المحكم الفرد: د. خالد سعد"); for other, a quote showing the person's role; otherwise an \
-empty string. personPage: the page of that quote (0 when there is none).
+- personQuote: ONE quote copied EXACTLY from one page that states THIS person's role. It may name the person \
+("المحكم الفرد: د. خالد سعد"), be the person's line in a list under a heading ("أ. خالد سعد (رئيساً)" under \
+"هيئة التحكيم"), or refer to the person without the name, as the addressee of a letter, by a pronoun or a title \
+("نفيدكم بأنه تم تعيينكم محكماً منفرداً" in a letter addressed to the person). Decide whom the text is about from \
+the document itself: who the letter is addressed to, which heading a list is under, whose CV it is, who signs. \
+Never give a quote about someone else's role. Empty string for not_found. personPage: the page of that quote (0 when \
+there is none).
 - reasonEn: 1-3 sentences, written in English, explaining the decision from the quoted text, and the person's role.
 - reasonAr: the same explanation written in Arabic (Modern Standard Arabic), with the same meaning as reasonEn.
 - documentNumber: the document's own number, whatever it is called: claim number (رقم الدعوى، رقم الدعوة، الدعوى \

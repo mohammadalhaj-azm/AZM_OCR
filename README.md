@@ -1084,11 +1084,19 @@ person as an arbitrator or a member of the arbitral tribunal. `isRelevant` is `t
      handling, since the name is looked for anywhere in the text;
    - Arabic letter variants and presentation forms (ﻣﺤﻤﺪ), tashkeel and case are ignored, and عبد الله = عبدالله;
    - there is no fuzzy matching, so an OCR error in the first or family name gives `false`.
-6. In the same call the LLM says which role that person has, with a quote: `arbitrator` (sole, party- or
-   court-appointed, or by their own CV), `tribunal_member` (chairman or member of هيئة التحكيم), `other` (party,
-   lawyer, expert, judge, the tribunal's secretary, ...) or `not_found`. The service accepts an arbitrator or tribunal
-   member only when the quote is found on its page, contains the name (rules above) and an arbitration word (تحكيم،
-   محكم، arbitrat...). That is `isArbitrator`.
+6. In the same call the LLM says which role that person has, with a quote stating it: `arbitrator` (sole, party- or
+   court-appointed, the addressee of an appointment letter, or by their own CV), `tribunal_member` (chairman or
+   member of هيئة التحكيم), `other` (party, lawyer, expert, judge, the tribunal's secretary, ...) or `not_found`. The
+   quote may name the person or not: a letter says `تم تعيينكم محكماً منفرداً` to its addressee, a list gives
+   `أ. سامي إبراهيم (رئيساً)` under `غرفة التحكيم`. Whom the quote is about is the LLM's reading of the document. The
+   service accepts an arbitrator or tribunal member only when:
+   - the name is in the text (`nameFound`, checked by the service, never by the LLM);
+   - the quote is found on its page;
+   - the quote is about arbitration: it has an arbitration word (تحكيم، محكم، arbitrat...), or its line has a
+     tribunal role word (رئيس، رئيساً، عضو، عضواً، Chairman, Member) with an arbitration word at most 300 characters
+     before it on the page.
+
+   That is `isArbitrator`.
 7. If the document is relevant but `isArbitrator` is not `true`, the result is `not_relevant`, with the service's
    own `reasonEn` / `reasonAr` (name not found, or not shown as an arbitrator or tribunal member) and a `null`
    confidence. The person check never makes a document relevant.

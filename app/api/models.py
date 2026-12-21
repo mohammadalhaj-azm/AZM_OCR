@@ -415,9 +415,12 @@ class ArbitratorEligibilityResult(_Out):
     isArbitrator: bool | None = Field(
         description="The named person is an arbitrator (sole, party- or court-appointed, or by their own CV) or the "
                     "chairman or a member of the arbitral tribunal in the document. The role is read by the text LLM "
-                    "and accepted only when its quote is found on its page and contains the name (nameFound rules) "
-                    "and an arbitration word (تحكيم، محكم، arbitrat...); a secretary, party, lawyer, expert or judge "
-                    "is not. false when the name is not found; null when there was no text to read")
+                    "with a quote stating it; the quote may name the person or not (a letter's تم تعيينكم محكماً to "
+                    "its addressee, a list under غرفة التحكيم), and whom it is about is the LLM's reading. Accepted "
+                    "only when nameFound is true, the quote is found on its page, and the quote has an arbitration "
+                    "word (تحكيم، محكم، arbitrat...) or its line has a tribunal role word (رئيساً، عضواً، Chairman, "
+                    "Member) with an arbitration word up to 300 characters before it. A secretary, party, lawyer, "
+                    "expert or judge is not. false when the name is not found; null when there was no text to read")
     confidence: float | None = Field(
         description="0.05-0.95, computed by the service (not by the model): relevant starts at 0.6, +0.1 per "
                     "verified quote mentioning arbitration (at most +0.3); not_relevant starts at 0.7, -0.4 when its "

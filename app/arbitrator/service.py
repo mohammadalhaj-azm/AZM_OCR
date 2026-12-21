@@ -11,8 +11,10 @@
    the text, on a page that names a claim, case, dispute or deed (`verify_number`); otherwise null.
 6. The caller's `name` is looked for in the text by the service itself (`find_name`), never by the model: first and
    family name in order, middle names optional both ways (`nameFound`).
-7. The model also says which role that person has; an arbitrator or tribunal member is accepted only when its quote is
-   on its page, contains the name (`find_name`) and an arbitration word (`isArbitrator`). `isRelevant` needs both:
+7. The model also says which role that person has, with a quote stating it; whom the quote is about (the person
+   by name, the addressee of a letter, a list under a heading) is the model's reading. An arbitrator or tribunal
+   member is accepted only when the name is in the text and the quote is on its page and about arbitration
+   (`isArbitrator`). `isRelevant` needs both:
    a relevant document AND the person as an arbitrator or tribunal member in it. Otherwise the result is
    `not_relevant`, with the service's own reasons and no confidence.
 
@@ -221,16 +223,44 @@ def _verify(evidence: list[dict], pages: list[dict]) -> list[dict]:
     return [{**e, "verified": e["page"] in texts and guards.located(e["quote"], *texts[e["page"]])} for e in evidence]
 
 
-def person_is_arbitrator(got: dict, name: str, pages: list[dict]) -> bool:
-    """The model's arbitrator / tribunal_member role for the named person, checked here: its quote must be on its
-    page, show the name (`find_name`) and an arbitration word (`mentions_arbitration`)."""
+# A tribunal role in the person's own line: رئيس / رئيسا / عضو / عضوا, chairman / president / member
+_TRIBUNAL_ROLE = re.compile(r"رئيس|عضو|\b(?:chair\w*|president|member)\b")
+ROLE_CONTEXT = 300  # characters before the quote on its page where the arbitration heading may be
+
+
+def _arbitration_context(quote: str, texts: list[str]) -> bool:
+    """The quote's line names a tribunal role (رئيسا / عضوا ...) and an arbitration word comes just before it on the
+    page, as in a list of the tribunal under a heading (غرفة التحكيم / أ. سامي إبراهيم (رئيساً)). The whole line counts,
+    so a quote of the name alone works too."""
+    q = guards.match_key(quote)
+    for t in texts:
+        lines = [guards.match_key(line) for line in t.splitlines()]
+        for i, line in enumerate(lines):
+            if q in line:
+                before = " ".join(lines[:i])[-ROLE_CONTEXT:]
+                if _TRIBUNAL_ROLE.search(line) and mentions_arbitration(before + " " + line):
+                    return True
+        k = " ".join(lines)  # a quote over several lines
+        i = k.find(q)
+        if i >= 0 and _TRIBUNAL_ROLE.search(q) and mentions_arbitration(k[max(0, i - ROLE_CONTEXT):i]):
+            return True
+    return False
+
+
+def person_is_arbitrator(got: dict, pages: list[dict]) -> bool:
+    """The model's arbitrator / tribunal_member role, checked here: its role quote must be on its page and be about
+    arbitration: an arbitration word in the quote (`mentions_arbitration`), or a tribunal role word in its line with
+    an arbitration word just before it (`_arbitration_context`). The quote need not contain the name: a letter says
+    "تم تعيينكم محكماً" to its addressee, a list gives the role under a heading. Whom it is about is the model's
+    reading; the name itself is checked in the text by `find_name` (nameFound), never by the model."""
     quote, page = got["personQuote"], got["personPage"]
-    if got["personRole"] not in prompts.ARBITRATOR_ROLES or not quote or not mentions_arbitration(quote):
+    if got["personRole"] not in prompts.ARBITRATOR_ROLES or not quote:
         return False
-    texts = [p for p in pages if p["page"] == page]
-    if not texts or not _verify([{"page": page, "quote": quote}], texts)[0]["verified"]:
+    on_page = [p for p in pages if p["page"] == page]
+    if not on_page or not _verify([{"page": page, "quote": quote}], on_page)[0]["verified"]:
         return False
-    return bool(find_name(name, {page: [guards.match_key(quote)]}))
+    texts = [r["text"] for r in on_page[0]["readings"] if r.get("text")] or [on_page[0]["text"]]
+    return mentions_arbitration(quote) or _arbitration_context(quote, texts)
 
 
 def decide(pages: list[dict], svc: Services, settings, name: str) -> tuple[dict, str | None, list[str], int, bool]:
@@ -258,7 +288,7 @@ def decide(pages: list[dict], svc: Services, settings, name: str) -> tuple[dict,
     if status == "relevant" and not any(e["verified"] for e in evidence):
         status, reason, reason_ar = "insufficient_information", UNVERIFIED, UNVERIFIED_AR
     name_found = bool(find_name(name, _page_keys(pages)))
-    is_arbitrator = name_found and person_is_arbitrator(got, name, pages)
+    is_arbitrator = name_found and person_is_arbitrator(got, pages)
     person_failed = status == "relevant" and not is_arbitrator
     if person_failed:  # the business rule: the document AND the person
         status = "not_relevant"
