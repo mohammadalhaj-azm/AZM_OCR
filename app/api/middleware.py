@@ -13,7 +13,7 @@ from starlette.datastructures import Headers
 from app import logs
 from app.api import audit
 from app.api.clients import ClientRegistry
-from app.api.deps import max_request_bytes
+from app.api.deps import max_request_bytes, request_key
 from app.api.errors import error_response
 from app.api.metrics import NO_CLIENT, Metrics
 from app.api.permissions import PERMISSIONS
@@ -36,7 +36,8 @@ class LogContext:
         headers = Headers(scope=scope)
         rid = headers.get("x-request-id", "")
         rid = rid if REQUEST_ID.fullmatch(rid) else uuid.uuid4().hex
-        client = self.clients.lookup(headers.get("x-api-key")) if scope["path"].startswith("/v1/") else None
+        path = scope["path"]
+        client = self.clients.lookup(request_key(headers, path)) if path.startswith("/v1/") else None
         state = scope.setdefault("state", {})  # = request.state further in
         state["request_id"], state["key_client"] = rid, client
         with logs.context(request_id=rid, client_id=client.id if client is not None and client.enabled else None):
@@ -59,7 +60,7 @@ def install(app: FastAPI, settings: Settings, clients: ClientRegistry, metrics: 
         response, code, usage = None, None, None
         api = request.url.path.startswith("/v1/")
         if api:
-            key = request.headers.get("x-api-key")
+            key = request_key(request.headers, request.url.path)
             if client is None or not client.enabled:
                 reason = "disabled" if client else ("unknown_key" if key else "no_key")
                 log.warning("auth rejected reason=%s client=%s path=%s req=%s", reason,

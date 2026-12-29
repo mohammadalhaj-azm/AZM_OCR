@@ -23,7 +23,7 @@ from app.api.deps import max_request_bytes
 from app.api.limits import Limiter
 from app.api.metrics import Metrics
 from app.api.requestlog import RequestLog
-from app.api.routes import answer, arbitrator, documents, extract, handwriting, health, jobs, printed
+from app.api.routes import answer, arbitrator, documents, extract, handwriting, health, jobs, llm_gateway, printed
 from app.api.store import JobStore, make_store
 from app.api.worker import AnalyzeFn, Worker
 from app.config import ConfigError, Settings, get_settings
@@ -45,7 +45,8 @@ def keep_uploads_in_memory(max_body: int) -> None:
 def create_app(settings: Settings | None = None, services: Any = None, analyze_fn: AnalyzeFn = analyze,
                store: JobStore | None = None, webhook_transport: httpx.BaseTransport | None = None,
                handwriting_service: HandwritingService | None = None,
-               printed_service: PrintedService | None = None) -> FastAPI:
+               printed_service: PrintedService | None = None,
+               llm_gateway_transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
     settings = settings or get_settings()
     clients = load_clients(settings)  # CLIENTS_FILE, or API_KEYS; ConfigError when invalid
     # ENVIRONMENT=production: refuse to start with an unsafe configuration
@@ -95,6 +96,7 @@ def create_app(settings: Settings | None = None, services: Any = None, analyze_f
         app.state.request_log.instance = worker.worker_id
         app.state.request_log.start()
         app.state.services, app.state.worker, app.state.dispatcher = svc, worker, dispatcher
+        app.state.llm_gateway = llm_gateway.LlmGateway(settings, llm_gateway_transport)
         if settings.service_role != "api":  # api: requests only; worker replicas process jobs and send webhooks
             dispatcher.start()
             worker.start()
@@ -107,6 +109,7 @@ def create_app(settings: Settings | None = None, services: Any = None, analyze_f
         if admin is not None:
             admin.start(app)
         yield
+        await app.state.llm_gateway.close()
         if admin is not None:
             admin.stop()
         worker.stop()  # unfinished jobs go back to the queue
@@ -142,6 +145,7 @@ def create_app(settings: Settings | None = None, services: Any = None, analyze_f
     app.include_router(answer.router, max_body_size=max_body)  # experimental
     app.include_router(printed.router, max_body_size=max_body)  # experimental
     app.include_router(arbitrator.router, max_body_size=max_body)  # experimental
+    app.include_router(llm_gateway.router, max_body_size=max_body)  # internal, temporary (ARTEX tests)
     app.include_router(jobs.router)
     app.include_router(health.router)
     app.include_router(handwriting.status_router)

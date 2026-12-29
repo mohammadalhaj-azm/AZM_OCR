@@ -54,6 +54,8 @@ EDITABLE: dict[str, tuple[str, str, float | None, float | None]] = {
     "llm_timeout_s": (G_MODELS, "live", 1, 3600), "llm_vision_timeout_s": (G_MODELS, "live", 1, 3600),
     "llm_max_chars": (G_MODELS, "live", 500, 200000), "vision_max_side": (G_MODELS, "live", 256, 4096),
     "llm_extra_body": (G_MODELS, "restart", None, None), "llm_worker_threads": (G_MODELS, "restart", 0, 64),
+    "llm_gateway_enabled": (G_MODELS, "live", None, None),
+    "llm_gateway_max_concurrent": (G_MODELS, "restart", 1, 64), "llm_gateway_timeout_s": (G_MODELS, "restart", 1, 3600),
     # ID detection
     "id_patterns_path": (G_DETECT, "live", None, None), "vision_threshold": (G_DETECT, "live", 0, 1),
     "rules_weight": (G_DETECT, "live", 0, 1), "vision_weight": (G_DETECT, "live", 0, 1),

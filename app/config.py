@@ -237,6 +237,11 @@ class Settings(BaseSettings):
     # Endpoints switched off for every client (503 api_disabled), comma-separated permission ids
     # (app/api/permissions.py), e.g. "handwriting.run,arbitrator.eligibility". Editable live in the dashboard.
     disabled_apis: str = ""
+    # LLM gateway (app/api/routes/llm_gateway.py): the text LLM at /v1/llm for tools outside its network, for API_KEYS
+    # entries and clients granted `llm.chat`. The LLM server is shared with OCR: keep simultaneous calls low.
+    llm_gateway_enabled: bool = True
+    llm_gateway_max_concurrent: int = 4  # per replica; further calls wait, then get 503 busy
+    llm_gateway_timeout_s: float = 300.0  # longest silence of the LLM server before a call fails
     # Request log (app/api/requestlog.py): one row per /v1 request, no content; kept this many days (0 = forever)
     request_log_enabled: bool = True
     request_log_retention_days: int = 30

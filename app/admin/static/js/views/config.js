@@ -140,7 +140,7 @@ function editClient(ctx, d, id) {
     name: h("input", { type: "text", value: c.name || "", placeholder: "Display name" }),
     enabled: h("input", { type: "checkbox", checked: c.enabled !== false }),
     perms: Object.fromEntries(d.permissionCatalog.permissions.map((p) => [p.id, h("input", { type: "checkbox",
-      checked: (c.effectivePermissions || (id ? [] : d.permissionCatalog.permissions.map((x) => x.id))).includes(p.id) })])),
+      checked: (c.effectivePermissions || (id ? [] : d.permissionCatalog.permissions.filter((x) => !x.explicit).map((x) => x.id))).includes(p.id) })])),
     rate: h("input", { type: "number", min: 1, value: c.limits?.rate_per_minute ?? "", placeholder: "unlimited" }),
     day: h("input", { type: "number", min: 0, value: c.limits?.quota_per_day ?? "", placeholder: "unlimited" }),
     month: h("input", { type: "number", min: 0, value: c.limits?.quota_per_month ?? "", placeholder: "unlimited" }),

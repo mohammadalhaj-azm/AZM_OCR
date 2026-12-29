@@ -1131,6 +1131,38 @@ Errors:
 curl -s -H "X-Api-Key: $KEY" -F file=@cv.pdf -F "name=عبد الله محمد الأحمد" http://127.0.0.1:8000/v1/arbitrator/eligibility
 ```
 
+## LLM gateway (internal)
+
+`/v1/llm` gives a tool outside the network the text LLM the service uses (`LLM_BASE_URL`, `LLM_TEXT_MODEL`; `qwen4` on
+the hosted servers), over the OpenAI chat completions protocol, with streaming and tool calling:
+`POST /v1/llm/chat/completions` and `GET /v1/llm/models` (`app/api/routes/llm_gateway.py`). It was added to run the
+ARTEX security tests on our own model. It is not part of the client API contract.
+
+- **On by default.** Switch it off with `LLM_GATEWAY_ENABLED=false`, or live in the dashboard: Configuration →
+  Settings → AI models → `llm_gateway_enabled`.
+- **Access:** every `API_KEYS` entry can use it. A registry client needs the `llm.chat` and `llm.models` permissions
+  granted by name (Configuration → Clients); the legacy scopes don't include them. The key goes in `X-Api-Key` or
+  `Authorization: Bearer`.
+- **Load:** the LLM server is shared with OCR. At most `LLM_GATEWAY_MAX_CONCURRENT` (4) calls per replica are in
+  flight; others wait up to 30 s, then get `503 busy`. OCR itself has no priority over them on the LLM server.
+- **Privacy:** prompts and replies are never logged, only status, size and time. Error reasons of the LLM server
+  (400, 404, 413, 422) are passed on to the caller.
+- `LLM_EXTRA_BODY` applies (on the hosted servers: thinking off) unless the caller sends the same field.
+
+Check it from outside, including tool calling, which an agent needs and which the LLM server must be started with
+(vLLM: `--enable-auto-tool-choice --tool-call-parser ...`):
+
+```powershell
+$env:LLM_GATEWAY_KEY = '<the API key>'
+python scripts/check_llm_gateway.py https://<ocr-host>/v1/llm
+```
+
+ARTEX (LLM Configuration, new profile): provider `openai`, base URL `https://<ocr-host>/v1/llm`, model `qwen4`, the
+API key, streaming on, and the context window the check prints.
+
+**Removing it:** revert the merge of `feature/llm-gateway` (`git revert -m 1 <merge commit>`). First clear any
+`llm_gateway_*` setting and `llm.*` client permission saved in the dashboard: the older version doesn't know them.
+
 ## Docker deployment
 
 Docker is **not** needed for local development. For a server:

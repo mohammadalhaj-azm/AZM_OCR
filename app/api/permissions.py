@@ -26,6 +26,7 @@ class Permission:
     group: str
     experimental: bool = False
     billable: bool = True  # counts towards request quotas (processing work), see app/api/limits.py
+    explicit: bool = False  # not ticked for a new client in the dashboard, and in no legacy scope: grant it by name
 
 
 PERMISSIONS: dict[str, Permission] = {p.id: p for p in (
@@ -44,12 +45,17 @@ PERMISSIONS: dict[str, Permission] = {p.id: p for p in (
                "sync-processing", experimental=True),
     Permission("arbitrator.eligibility", "Arbitrator eligibility (synchronous)", "POST", "/v1/arbitrator/eligibility",
                "sync", "sync-processing", experimental=True),
+    Permission("llm.chat", "LLM gateway: chat completions", "POST", "/v1/llm/chat/completions", "sync",
+               "llm-gateway", experimental=True, explicit=True),
+    Permission("llm.models", "LLM gateway: model and context length", "GET", "/v1/llm/models", "status",
+               "llm-gateway", experimental=True, billable=False, explicit=True),
 )}
 
 GROUPS: dict[str, str] = {
     "async-processing": "Asynchronous processing (jobs)",
     "jobs": "Job status, results, deletion and cancellation",
     "sync-processing": "Synchronous processing",
+    "llm-gateway": "LLM gateway (direct access to the text LLM)",
 }
 
 # Before per-endpoint permissions, a client had scopes. A client without `permissions`/`groups` gets these.
@@ -88,5 +94,6 @@ def catalog() -> dict:
     """For the dashboard: every permission with its endpoint, grouped."""
     return {"groups": [{"id": g, "label": label, "permissions": sorted(in_group(g))} for g, label in GROUPS.items()],
             "permissions": [{"id": p.id, "label": p.label, "method": p.method, "path": p.path, "kind": p.kind,
-                             "group": p.group, "experimental": p.experimental} for p in PERMISSIONS.values()],
+                             "group": p.group, "experimental": p.experimental, "explicit": p.explicit}
+                            for p in PERMISSIONS.values()],
             "legacyScopes": {s: sorted(v | LEGACY_ALWAYS) for s, v in LEGACY_SCOPES.items()}}

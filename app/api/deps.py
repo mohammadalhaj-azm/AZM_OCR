@@ -4,7 +4,7 @@ Everything per-app (settings, store, clients, metrics, services) lives on `reque
 """
 
 import hmac
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 from fastapi import Depends, Request, UploadFile
 from fastapi.security import APIKeyHeader
@@ -18,6 +18,7 @@ from app.extractors.filetype import FileRejected, validate_upload
 from app.profiles import Profile
 
 api_key_header = APIKeyHeader(name="X-Api-Key", auto_error=False)
+LLM_GATEWAY_PREFIX = "/v1/llm/"
 CHUNK = 1024 * 1024
 MULTIPART_OVERHEAD = 64 * 1024  # boundaries, part headers and the small form fields next to the file
 REJECT_STATUS = {"too_large": 413, "too_many_pages": 413, "unsupported_type": 415}  # other FileRejected -> 400
@@ -44,9 +45,19 @@ def app_clients(request: Request) -> ClientRegistry:
     return request.app.state.clients
 
 
-def require_client(request: Request, key: str | None = Depends(api_key_header),
+def request_key(headers: Mapping[str, str], path: str) -> str | None:
+    """The API key of a request: X-Api-Key. On the LLM gateway also `Authorization: Bearer`, the only form
+    OpenAI-compatible tools send."""
+    key = headers.get("x-api-key")
+    if key or not path.startswith(LLM_GATEWAY_PREFIX):
+        return key
+    scheme, _, token = (headers.get("authorization") or "").partition(" ")
+    return token.strip() or None if scheme.lower() == "bearer" else None
+
+
+def require_client(request: Request, _: str | None = Depends(api_key_header),  # for the OpenAPI security scheme
                    clients: ClientRegistry = Depends(app_clients)) -> Client:
-    client = clients.authenticate(key)
+    client = clients.authenticate(request_key(request.headers, request.url.path))
     if client is None:  # unknown key, or a disabled client: the same answer
         raise ApiError(401, "unauthorized", "invalid or missing X-Api-Key")
     request.state.client = client  # for the audit trail of errors (middleware)
